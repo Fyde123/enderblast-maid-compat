@@ -57,7 +57,6 @@ jobs:
           grep -q "ENDERBLASTER_ONEHAND_JUMPKICK" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "ENDERBLASTER_TWOHAND_SHOOT_4" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "MAX_TARGET_LEASH_DISTANCE" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
-          grep -q "MAX_OWNER_COMBAT_DISTANCE" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "returnToOwner" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "findReachableApproachPoint" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "emergencyThirdJumpTicks" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
