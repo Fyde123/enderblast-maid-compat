@@ -20,6 +20,7 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.core.BlockPos;
+import com.mojang.datafixers.util.Pair;
 import reascer.wom.gameasset.animations.weapons.AnimsEnderblaster;
 import reascer.wom.world.item.WOMItems;
 import yesman.epicfight.api.animation.Animator;
@@ -27,6 +28,8 @@ import yesman.epicfight.api.animation.AnimationPlayer;
 import yesman.epicfight.api.animation.AnimationManager.AnimationAccessor;
 import yesman.epicfight.api.animation.types.AttackAnimation;
 import yesman.epicfight.api.animation.types.StaticAnimation;
+import yesman.epicfight.world.capabilities.EpicFightCapabilities;
+import yesman.epicfight.world.capabilities.entitypatch.MobPatch;
 import yesman.epicfight.world.capabilities.item.CapabilityItem;
 
 import java.util.List;
@@ -1058,7 +1061,9 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
             Vec3 relativeVelocity = attacker.getDeltaMovement().subtract(maid.getDeltaMovement());
             double closingSpeed = relativeVelocity.dot(toMaid);
             float swingProgress = attacker.getAttackAnim(0.0F);
-            boolean swinging = swingProgress > 0.08F && swingProgress < 0.98F;
+            boolean vanillaSwing = swingProgress > 0.08F && swingProgress < 0.98F;
+            boolean epicFightWindup = isEpicFightAttackWindup(attacker);
+            boolean swinging = vanillaSwing || epicFightWindup;
             boolean targetingMaid = attacker.getTarget() == maid;
 
             double reach = Math.max(3.25D, 1.6D + attacker.getBbWidth() + maid.getBbWidth());
@@ -1075,7 +1080,8 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
             double damage = attackAttribute == null ? 2.0D : Math.max(0.0D, attackAttribute.getValue());
             double timeToContact = closingSpeed > 0.035D
                     ? Math.max(0.0D, distance - reach) / closingSpeed : 9.0D;
-            double urgency = (swinging ? 2.2D + swingProgress : 0.0D)
+            double urgency = (vanillaSwing ? 2.2D + swingProgress : 0.0D)
+                    + (epicFightWindup ? 3.0D : 0.0D)
                     + (aggressiveInReach ? 1.7D : 0.0D)
                     + (fastApproach ? 1.0D : 0.0D)
                     + Math.max(0.0D, damage - 2.0D) * 0.24D
@@ -1089,6 +1095,26 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
             }
         }
         return best;
+    }
+
+    /** Detect Epic Fight attack animations from the anticipation phase through contact. */
+    private static boolean isEpicFightAttackWindup(Mob attacker) {
+        MobPatch<?> patch = EpicFightCapabilities.getEntityPatch(attacker, MobPatch.class);
+        if (patch == null) return false;
+        Pair<AnimationPlayer, AttackAnimation> activeAttack =
+                patch.getAnimator().findFor(AttackAnimation.class);
+        if (activeAttack == null) return false;
+
+        AnimationPlayer player = activeAttack.getFirst();
+        AttackAnimation animation = activeAttack.getSecond();
+        if (player == null || player.isEnd() || animation == null || animation.phases.length == 0) {
+            return false;
+        }
+
+        float elapsed = player.getElapsedTime();
+        AttackAnimation.Phase phase = animation.getPhaseByTime(elapsed);
+        return elapsed >= Math.max(0.0F, phase.antic - 0.08F)
+                && elapsed <= phase.contact + 0.06F;
     }
 
     private static boolean hasSafeDodgeSpace(EntityMaid maid, Vec3 offset) {
