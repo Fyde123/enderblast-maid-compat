@@ -29,7 +29,7 @@ jobs:
         with:
           gradle-version: '8.8'
 
-      - name: Reconstruct and verify source archive, then overlay combat continuity AI 1.4.0
+      - name: Reconstruct and verify source archive, then overlay height-aware aerial combat AI 1.5.0
         shell: bash
         run: |
           set -euo pipefail
@@ -41,18 +41,22 @@ jobs:
           test -f source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           test -f tuned-source/EnderBlastMaidSkill.java
           cp tuned-source/EnderBlastMaidSkill.java source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
-          sed -i "s/version = '1.1.0'/version = '1.4.0'/" source/build.gradle
-          sed -i 's/version="1.1.0"/version="1.4.0"/' source/src/main/resources/META-INF/mods.toml
+          sed -i "s/version = '1.1.0'/version = '1.5.0'/" source/build.gradle
+          sed -i 's/version="1.1.0"/version="1.5.0"/' source/src/main/resources/META-INF/mods.toml
           grep -q "Fluid.NONE" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "suppressOwnerFollow" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "COMBAT_OWNER_FOLLOW_RADIUS" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "findIncomingThreat" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
+          grep -q "isTallTarget" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
+          grep -q "performTallTargetAerialAttack" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
+          grep -q "ENDERBLASTER_TWOHAND_TISHNAW" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
+          grep -q "advanceTallTargetDoubleJump" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "isAttackContactFinished" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "performEmergencyDoubleJump" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "maintainCombatStrafe" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "ENDERBLASTER_ONEHAND_JUMPKICK" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "ENDERBLASTER_TWOHAND_SHOOT_4" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
-          grep -q "version = '1.4.0'" source/build.gradle
+          grep -q "version = '1.5.0'" source/build.gradle
 
       - name: Build and reobfuscate with ForgeGradle
         run: gradle --project-dir source build --no-daemon --stacktrace
@@ -61,7 +65,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          jar_path="source/build/libs/ef_tlm_wom_compat-1.4.0.jar"
+          jar_path="source/build/libs/ef_tlm_wom_compat-1.5.0.jar"
           test -s "$jar_path"
           jar tf "$jar_path" | grep -F 'com/fyde/eftlmwomcompat/EnderBlastMaidSkill.class'
           jar tf "$jar_path" | grep -F 'com/fyde/eftlmwomcompat/EnderBlastSkillBookItem.class'
@@ -72,7 +76,7 @@ jobs:
       - name: Upload installable compatibility JAR
         uses: actions/upload-artifact@v4
         with:
-          name: enderblast-maid-compat-1.4.0
-          path: source/build/libs/ef_tlm_wom_compat-1.4.0.jar
+          name: enderblast-maid-compat-1.5.0
+          path: source/build/libs/ef_tlm_wom_compat-1.5.0.jar
           if-no-files-found: error
           retention-days: 30
