@@ -179,7 +179,7 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
             if (state.emergencyJumpCooldown <= 0
                     && hasClimbHeadroom(maid)
                     && (trappedInWater || pinnedByBlock || pathStalled)) {
-                performEmergencyDoubleJump(maid, patch, target, state, twoHand, distance, inWater);
+                performEmergencyDoubleJump(maid, patch, target, state, twoHand, distance, inWater, clearShot);
             }
         }
 
@@ -443,13 +443,13 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
     private static Vec3 findReachableFiringAngle(EntityMaid maid, LivingEntity target,
                                                  boolean inWater) {
         double[] radii = inWater
-                ? new double[]{7.0D, 11.0D, 15.0D, 20.0D, 25.0D}
-                : new double[]{8.0D, 12.0D, 16.0D, 21.0D, 26.0D};
-        double[] heightOffsets = new double[]{0.0D, 2.0D, 4.0D, 6.0D};
-        Vec3 best = null;
-        double bestScore = Double.MAX_VALUE;
+                ? new double[]{7.0D, 11.0D, 16.0D, 22.0D}
+                : new double[]{8.0D, 12.0D, 17.0D, 23.0D};
+        double[] heightOffsets = new double[]{0.0D, 3.0D, 6.0D};
 
         for (double radius : radii) {
+            Vec3 best = null;
+            double bestScore = Double.MAX_VALUE;
             for (int step = 0; step < 12; step++) {
                 double angle = (Math.PI * 2.0D * step) / 12.0D;
                 double x = target.getX() + Math.cos(angle) * radius;
@@ -475,20 +475,21 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
                     }
                 }
             }
+            if (best != null) return best;
         }
-        return best;
+        return null;
     }
 
     /** A safe intermediate point near the target when no firing lane exists yet. */
     private static Vec3 findReachableApproachPoint(EntityMaid maid, LivingEntity target) {
-        double[] radii = new double[]{4.0D, 6.0D, 9.0D, 12.0D, 16.0D};
-        double[] heightOffsets = new double[]{0.0D, 1.0D, 2.0D};
-        Vec3 best = null;
-        double bestDistance = Double.MAX_VALUE;
+        double[] radii = new double[]{4.0D, 7.0D, 10.0D, 14.0D};
+        double[] heightOffsets = new double[]{0.0D, 2.0D};
 
         for (double radius : radii) {
-            for (int step = 0; step < 12; step++) {
-                double angle = (Math.PI * 2.0D * step) / 12.0D;
+            Vec3 best = null;
+            double bestDistance = Double.MAX_VALUE;
+            for (int step = 0; step < 8; step++) {
+                double angle = (Math.PI * 2.0D * step) / 8.0D;
                 double x = target.getX() + Math.cos(angle) * radius;
                 double z = target.getZ() + Math.sin(angle) * radius;
                 for (double heightOffset : heightOffsets) {
@@ -506,8 +507,9 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
                     }
                 }
             }
+            if (best != null) return best;
         }
-        return best;
+        return null;
     }
 
     private static void navigateTo(EntityMaid maid, Vec3 goal, CombatState state,
@@ -555,14 +557,14 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
     }
 
     /**
-     * Two impulses make a real emergency double-jump. It is not part of normal
-     * combat rotation: it only fires after water/block/path-stall detection.
-     * The attack starts in the same tick as the first jump impulse.
+     * A three-stage emergency climb is not part of normal combat rotation:
+     * it only triggers after water/block/path-stall detection. If the shot is
+     * obstructed, the maid climbs without starting an attack into the wall.
      */
     private static void performEmergencyDoubleJump(EntityMaid maid, MaidPatch<?> patch,
                                                    LivingEntity target, CombatState state,
                                                    boolean twoHand, double distance,
-                                                   boolean inWater) {
+                                                   boolean inWater, boolean clearShot) {
         Vec3 towardTarget = target.position().subtract(maid.position());
         towardTarget = new Vec3(towardTarget.x, 0.0D, towardTarget.z);
         if (towardTarget.lengthSqr() < 1.0E-4D) {
@@ -602,6 +604,10 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
                 current.z * 0.20D + horizontalBurst.z
         );
         maid.getLookControl().setLookAt(target, 30.0F, 30.0F);
+
+        // Climb first when a block blocks line of sight. Do not fire an
+        // airborne shot into the obstruction that the maid is trying to climb.
+        if (!clearShot) return;
 
         // WOM exposes a native One-Hand jump-kick. The Two-Hand moveset has no
         // dedicated jump-kick accessor, so it uses its native close strike;
