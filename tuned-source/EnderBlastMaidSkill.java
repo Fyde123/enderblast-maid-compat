@@ -813,7 +813,9 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
 
         // Climb first when a block blocks line of sight. Do not fire an
         // airborne shot into the obstruction that the maid is trying to climb.
-        if (!clearShot) return;
+        // At close range, also require the strict melee corridor: the emergency
+        // jump must not chain a sword/gun-butt style attack into nearby cover.
+        if (!clearShot || (distance <= CLOSE_COMBAT_RANGE && !hasClearMeleeLane(maid, target))) return;
 
         // WOM exposes a native One-Hand jump-kick. The Two-Hand moveset has no
         // dedicated jump-kick accessor, so it uses its native close strike;
