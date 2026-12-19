@@ -1,0 +1,66 @@
+name: Build EnderBlast Maid Compat
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ForgeGradle build (Minecraft 1.20.1)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.8
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.8'
+
+      - name: Reconstruct and verify version 1.1.0 source
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat source-bundle/part-*.b64 | base64 --decode > source-project.tar.gz
+          echo "5536e98f417a8f97f742c7e9ad953c882893040e12754da2a706200ab4837def  source-project.tar.gz" | sha256sum --check -
+          mkdir -p source
+          tar -xzf source-project.tar.gz -C source
+          test -f source/build.gradle
+          test -f source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
+          grep -q "version = '1.1.0'" source/build.gradle
+          grep -q "ENDERBLASTER_TWOHAND_SHOOT_4" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
+
+      - name: Build and reobfuscate with ForgeGradle
+        run: gradle --project-dir source build --no-daemon --stacktrace
+
+      - name: Verify installable JAR contents
+        shell: bash
+        run: |
+          set -euo pipefail
+          jar_path="source/build/libs/ef_tlm_wom_compat-1.1.0.jar"
+          test -s "$jar_path"
+          jar tf "$jar_path" | grep -F 'com/fyde/eftlmwomcompat/EnderBlastMaidSkill.class'
+          jar tf "$jar_path" | grep -F 'com/fyde/eftlmwomcompat/EnderBlastSkillBookItem.class'
+          jar tf "$jar_path" | grep -F 'META-INF/mods.toml'
+          jar tf "$jar_path" | grep -F 'assets/ef_tlm_wom_compat/textures/gui/skill/ender_blast.png'
+          jar tf "$jar_path" | grep -F 'data/ef_tlm_wom_compat/recipes/ender_blast_skill_book.json'
+
+      - name: Upload installable compatibility JAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: enderblast-maid-compat-1.1.0
+          path: source/build/libs/ef_tlm_wom_compat-1.1.0.jar
+          if-no-files-found: error
+          retention-days: 30
