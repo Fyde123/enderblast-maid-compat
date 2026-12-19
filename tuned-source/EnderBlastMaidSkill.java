@@ -214,8 +214,7 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
     private static LivingEntity resolveTarget(EntityMaid maid, MaidPatch<?> patch, CombatState state) {
         LivingEntity current = patch.getTarget();
         if (current != null && (!current.isAlive() || current.isRemoved()
-                || current == maid || maid.isAlliedTo(current)
-                || maid.distanceToSqr(current) > DETECTION_RANGE * DETECTION_RANGE)) {
+                || current == maid || maid.isAlliedTo(current))) {
             maid.setTarget(null);
             current = null;
             state.lastTarget = null;
@@ -228,8 +227,7 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         if (current == null && state.lastTarget != null) {
             LivingEntity remembered = state.lastTarget;
             if (remembered.isAlive() && !remembered.isRemoved()
-                    && !maid.isAlliedTo(remembered)
-                    && maid.distanceToSqr(remembered) <= DETECTION_RANGE * DETECTION_RANGE) {
+                    && !maid.isAlliedTo(remembered)) {
                 maid.setTarget(remembered);
                 current = remembered;
             } else {
