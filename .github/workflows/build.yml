@@ -71,6 +71,11 @@ jobs:
           grep -q "isHazardousBlock" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "Blocks.MAGMA_BLOCK" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "state.tallTargetJumpCooldown = 100" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
+          grep -q "state.emergencySecondJumpTicks = 2" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
+          grep -q "state.emergencyThirdJumpTicks = 4" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
+          grep -q "state.tallTargetSecondJumpTicks = 2" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
+          grep -q "distance <= CLOSE_COMBAT_RANGE && !hasClearMeleeLane" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
+          grep -q "distance <= CLOSE_COMBAT_RANGE && !hasClearMeleeLane(maid, target)" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "version = '1.7.0'" source/build.gradle
 
       - name: Build and reobfuscate with ForgeGradle
