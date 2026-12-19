@@ -61,7 +61,7 @@ jobs:
           grep -q "findReachableApproachPoint" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "emergencyThirdJumpTicks" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "hasClearRayToTarget" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
-          grep -q "if (!clearShot) return;" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
+          grep -q "if (!clearShot || (distance <= CLOSE_COMBAT_RANGE" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "setGoingToBreath(false)" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "hasClearMeleeLane" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "meleeRayCoverage" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
