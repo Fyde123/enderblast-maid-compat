@@ -56,6 +56,9 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
     // teleport starts at roughly restrictRadius + 2 blocks.
     private static final int COMBAT_OWNER_FOLLOW_RADIUS = 1024;
     private static final double INCOMING_THREAT_RANGE = 5.6D;
+    private static final double TALL_TARGET_MIN_HEIGHT = 1.95D;
+    private static final double TALL_TARGET_MIN_RANGE = 2.0D;
+    private static final double TALL_TARGET_MAX_RANGE = 11.5D;
 
     private static final Map<EntityMaid, CombatState> STATES = new WeakHashMap<>();
 
@@ -67,6 +70,8 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         private int dodgeCooldown;
         private int emergencyJumpCooldown;
         private int emergencySecondJumpTicks;
+        private int tallTargetJumpCooldown;
+        private int tallTargetSecondJumpTicks;
         private int stuckTicks;
         private int strafeTicks;
         private int oneHandShotIndex;
@@ -136,9 +141,10 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         boolean inWater = maid.isInWaterOrBubble();
         boolean twoHand = patch.getHoldingItemStyle() == CapabilityItem.Styles.TWO_HAND;
 
-        // Continue the second impulse of an emergency double-jump even while
-        // an attack animation is playing.
+        // Continue both the emergency escape jump and the second impulse of a
+        // tall-target aerial attack while WOM animations are playing.
         advanceEmergencyDoubleJump(maid, state);
+        advanceTallTargetDoubleJump(maid, state);
 
         // Check every nearby hostile, not only the current attack target. Mobs
         // often stop moving during their wind-up, so a swing/facing check is
@@ -180,6 +186,17 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         // WOM plays a shot instead of standing still for the whole animation.
         maintainCombatStrafe(maid, target, state, distance);
 
+        // Tall enemies trigger the weapon's dedicated jump-attack animation.
+        // Only start it at a sensible approach distance, from the ground, and
+        // when there is enough headroom for the double-jump arc.
+        boolean attackAnimationCanTransition = !isEnderBlastAnimationPlaying(patch.getAnimator())
+                || isAttackContactFinished(patch.getAnimator());
+        if (attackAnimationCanTransition && shouldUseTallTargetJump(maid, target, state, distance)) {
+            if (performTallTargetAerialAttack(maid, patch, target, state, twoHand)) {
+                return;
+            }
+        }
+
         // Chain the next attack immediately after the final hit/contact window,
         // rather than waiting through a long, harmless recovery tail. Animations
         // without an AttackAnimation phase still finish normally.
@@ -209,6 +226,7 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         if (state.dashCooldown > 0) state.dashCooldown--;
         if (state.dodgeCooldown > 0) state.dodgeCooldown--;
         if (state.emergencyJumpCooldown > 0) state.emergencyJumpCooldown--;
+        if (state.tallTargetJumpCooldown > 0) state.tallTargetJumpCooldown--;
     }
 
     private static LivingEntity resolveTarget(EntityMaid maid, MaidPatch<?> patch, CombatState state) {
@@ -484,6 +502,91 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
             play(patch, twoHand
                     ? AnimsEnderblaster.ENDERBLASTER_TWOHAND_AIRSHOOT
                     : AnimsEnderblaster.ENDERBLASTER_ONEHAND_AIRSHOOT);
+        }
+    }
+
+    /**
+     * Height-based target classifier. TLM maids are about 1.5 blocks tall;
+     * this threshold catches noticeably taller hostile mobs (for example
+     * skeleton-sized and larger) without treating normal-height mobs as tall.
+     */
+    private static boolean isTallTarget(EntityMaid maid, LivingEntity target) {
+        double threshold = Math.max(TALL_TARGET_MIN_HEIGHT, maid.getBbHeight() + 0.40D);
+        return target.getBbHeight() >= threshold;
+    }
+
+    private static boolean hasAerialHeadroom(EntityMaid maid) {
+        AABB jumpSpace = maid.getBoundingBox()
+                .expandTowards(0.0D, 2.15D, 0.0D)
+                .inflate(0.08D, 0.0D, 0.08D);
+        return maid.level().noCollision(maid, jumpSpace);
+    }
+
+    private static boolean shouldUseTallTargetJump(EntityMaid maid, LivingEntity target,
+                                                   CombatState state, double distance) {
+        return state.tallTargetJumpCooldown <= 0
+                && state.tallTargetSecondJumpTicks <= 0
+                && state.emergencySecondJumpTicks <= 0
+                && maid.onGround()
+                && isTallTarget(maid, target)
+                && distance >= TALL_TARGET_MIN_RANGE
+                && distance <= TALL_TARGET_MAX_RANGE
+                && hasAerialHeadroom(maid);
+    }
+
+    /**
+     * Launches a two-stage leap directly into WOM's native jump attack.
+     * Two-Hand uses Tishnaw (the Ender Blaster two-handed jump attack);
+     * One-Hand uses its native jump-kick. The forward impulse carries the maid
+     * through the target's space while the animation supplies the attack hitbox.
+     */
+    private static boolean performTallTargetAerialAttack(EntityMaid maid, MaidPatch<?> patch,
+                                                         LivingEntity target, CombatState state,
+                                                         boolean twoHand) {
+        AnimationAccessor<? extends StaticAnimation> jumpAttack = twoHand
+                ? AnimsEnderblaster.ENDERBLASTER_TWOHAND_TISHNAW
+                : AnimsEnderblaster.ENDERBLASTER_ONEHAND_JUMPKICK;
+
+        if (jumpAttack == null || !jumpAttack.isPresent()) return false;
+
+        Vec3 towardTarget = target.position().subtract(maid.position());
+        towardTarget = new Vec3(towardTarget.x, 0.0D, towardTarget.z);
+        if (towardTarget.lengthSqr() < 1.0E-4D) return false;
+        towardTarget = towardTarget.normalize();
+
+        // Start the native WOM move first; no separate wind-up or wait is added.
+        if (!play(patch, jumpAttack)) return false;
+
+        Vec3 current = maid.getDeltaMovement();
+        double forwardLaunch = twoHand ? 0.46D : 0.38D;
+        maid.getNavigation().stop();
+        maid.setDeltaMovement(
+                current.x * 0.12D + towardTarget.x * forwardLaunch,
+                Math.max(0.48D, current.y),
+                current.z * 0.12D + towardTarget.z * forwardLaunch
+        );
+
+        state.navigationGoal = null;
+        state.navigationCooldown = 0;
+        state.strafeTicks = 0;
+        state.tallTargetJumpCooldown = 52;
+        state.tallTargetSecondJumpTicks = 3;
+        state.dodgeRight = maid.getRandom().nextBoolean();
+        maid.getLookControl().setLookAt(target, 30.0F, 30.0F);
+        return true;
+    }
+
+    /** The second jump impulse is timed inside the active aerial attack. */
+    private static void advanceTallTargetDoubleJump(EntityMaid maid, CombatState state) {
+        if (state.tallTargetSecondJumpTicks <= 0) return;
+        state.tallTargetSecondJumpTicks--;
+        if (state.tallTargetSecondJumpTicks == 0) {
+            Vec3 velocity = maid.getDeltaMovement();
+            maid.setDeltaMovement(
+                    velocity.x,
+                    Math.max(0.0D, velocity.y) + 0.28D,
+                    velocity.z
+            );
         }
     }
 
