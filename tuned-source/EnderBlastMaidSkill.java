@@ -57,6 +57,10 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         private int strafeCooldown;
         private int dashCooldown;
         private int dodgeCooldown;
+        private int emergencyJumpCooldown;
+        private int emergencySecondJumpTicks;
+        private int stuckTicks;
+        private int strafeTicks;
         private int shotsSinceReload;
         private int oneHandShotIndex;
         private int oneHandComboIndex;
@@ -65,6 +69,7 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         private boolean dodgeRight = true;
         private boolean hadCombatTarget;
         private Vec3 navigationGoal;
+        private Vec3 lastPosition;
     }
 
     public EnderBlastMaidSkill(MaidSkillBuilder<?> builder) {
@@ -117,12 +122,30 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         boolean inWater = maid.isInWaterOrBubble();
         boolean twoHand = patch.getHoldingItemStyle() == CapabilityItem.Styles.TWO_HAND;
 
+        // Continue the second impulse of an emergency double-jump even while
+        // an attack animation is playing.
+        advanceEmergencyDoubleJump(maid, state);
+
         // Only dodge when a nearby hostile is actively approaching the maid.
         // This avoids random evasions and the previous restless side-to-side loop.
         if (distance <= 5.8D && state.dodgeCooldown <= 0
                 && isThreatClosingOnMaid(maid, target)) {
             performPreciseDodge(maid, patch, state, twoHand);
             return;
+        }
+
+        // Detect a genuine navigation stall, not ordinary stationary firing.
+        // Emergency double-jump is reserved for being trapped in water, pressed
+        // against a block, or failing to make progress while a path is required.
+        boolean needsReposition = !clearShot || distance > ATTACK_RANGE;
+        if (updateStuckTracker(maid, state, needsReposition)) {
+            boolean trappedInWater = inWater && state.stuckTicks >= 7;
+            boolean pinnedByBlock = maid.horizontalCollision && state.stuckTicks >= 3;
+            boolean pathStalled = state.stuckTicks >= 15;
+            if (state.emergencyJumpCooldown <= 0
+                    && (trappedInWater || pinnedByBlock || pathStalled)) {
+                performEmergencyDoubleJump(maid, patch, target, state, twoHand, distance, inWater);
+            }
         }
 
         // If a solid block is between the maid and the target, find a reachable
@@ -137,11 +160,10 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
             return;
         }
 
-        // Entering the firing lane cancels any stale chase/flank path immediately.
-        // This is the main fix for the maid continuing to wander after a shot.
-        maid.getNavigation().stop();
-        state.navigationGoal = null;
-        state.navigationCooldown = 0;
+        // Use direct lateral velocity for short, deliberate strafes. This runs
+        // before the animation lock, so the maid can keep moving sideways while
+        // WOM plays a shot instead of standing still for the whole animation.
+        maintainCombatStrafe(maid, target, state, distance);
 
         // WOM owns the complete animation duration. The controller has no extra
         // post-shot pause: it selects another attack on the first free server tick.
@@ -162,6 +184,7 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         if (state.strafeCooldown > 0) state.strafeCooldown--;
         if (state.dashCooldown > 0) state.dashCooldown--;
         if (state.dodgeCooldown > 0) state.dodgeCooldown--;
+        if (state.emergencyJumpCooldown > 0) state.emergencyJumpCooldown--;
     }
 
     private static LivingEntity resolveTarget(EntityMaid maid, MaidPatch<?> patch, CombatState state) {
@@ -287,6 +310,161 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
     }
 
     /**
+     * Track horizontal progress only while the maid actually needs to reposition.
+     * Stationary firing and aiming therefore never trigger an emergency jump.
+     */
+    private static boolean updateStuckTracker(EntityMaid maid, CombatState state,
+                                              boolean needsReposition) {
+        Vec3 current = maid.position();
+        if (state.lastPosition == null) {
+            state.lastPosition = current;
+            return false;
+        }
+
+        double dx = current.x - state.lastPosition.x;
+        double dz = current.z - state.lastPosition.z;
+        double horizontalProgressSqr = dx * dx + dz * dz;
+        state.lastPosition = current;
+
+        if (!needsReposition) {
+            state.stuckTicks = 0;
+            return false;
+        }
+
+        if (horizontalProgressSqr < 0.0016D) {
+            state.stuckTicks++;
+        } else {
+            state.stuckTicks = 0;
+        }
+        return true;
+    }
+
+    /**
+     * Two impulses make a real emergency double-jump. It is not part of normal
+     * combat rotation: it only fires after water/block/path-stall detection.
+     * The attack starts in the same tick as the first jump impulse.
+     */
+    private static void performEmergencyDoubleJump(EntityMaid maid, MaidPatch<?> patch,
+                                                   LivingEntity target, CombatState state,
+                                                   boolean twoHand, double distance,
+                                                   boolean inWater) {
+        Vec3 towardTarget = target.position().subtract(maid.position());
+        towardTarget = new Vec3(towardTarget.x, 0.0D, towardTarget.z);
+        if (towardTarget.lengthSqr() < 1.0E-4D) {
+            towardTarget = new Vec3(0.0D, 0.0D, 1.0D);
+        }
+        towardTarget = towardTarget.normalize();
+
+        Vec3 side = new Vec3(-towardTarget.z, 0.0D, towardTarget.x);
+        state.dodgeRight = !state.dodgeRight;
+        double sign = state.dodgeRight ? 1.0D : -1.0D;
+        Vec3 lateral = side.scale(sign);
+
+        // Prefer the side that has physical clearance, instead of jumping into
+        // the same wall that caused the stall.
+        AABB sideProbe = maid.getBoundingBox().move(lateral.scale(0.65D));
+        if (!maid.level().noCollision(maid, sideProbe)) {
+            lateral = lateral.scale(-1.0D);
+            sideProbe = maid.getBoundingBox().move(lateral.scale(0.65D));
+        }
+
+        double forwardStrength = distance <= 6.0D ? 0.24D : 0.08D;
+        Vec3 horizontalBurst = lateral.scale(0.27D).add(towardTarget.scale(forwardStrength));
+        Vec3 current = maid.getDeltaMovement();
+
+        maid.getNavigation().stop();
+        state.navigationGoal = null;
+        state.navigationCooldown = 0;
+        state.stuckTicks = 0;
+        state.strafeTicks = 0;
+        state.emergencyJumpCooldown = 80;
+        state.emergencySecondJumpTicks = 3;
+
+        maid.setDeltaMovement(
+                current.x * 0.20D + horizontalBurst.x,
+                Math.max(current.y, inWater ? 0.46D : 0.52D),
+                current.z * 0.20D + horizontalBurst.z
+        );
+        maid.getLookControl().setLookAt(target, 30.0F, 30.0F);
+
+        // WOM exposes a native One-Hand jump-kick. The Two-Hand moveset has no
+        // dedicated jump-kick accessor, so it uses its native close strike;
+        // at longer distance it uses the native airborne shot while closing.
+        if (distance <= 6.0D) {
+            play(patch, twoHand
+                    ? AnimsEnderblaster.ENDERBLASTER_TWOHAND_TOMAHAWK
+                    : AnimsEnderblaster.ENDERBLASTER_ONEHAND_JUMPKICK);
+        } else {
+            play(patch, twoHand
+                    ? AnimsEnderblaster.ENDERBLASTER_TWOHAND_AIRSHOOT
+                    : AnimsEnderblaster.ENDERBLASTER_ONEHAND_AIRSHOOT);
+        }
+    }
+
+    /** Apply the second upward impulse without adding an idle or attack delay. */
+    private static void advanceEmergencyDoubleJump(EntityMaid maid, CombatState state) {
+        if (state.emergencySecondJumpTicks <= 0) return;
+        state.emergencySecondJumpTicks--;
+        if (state.emergencySecondJumpTicks == 0) {
+            Vec3 velocity = maid.getDeltaMovement();
+            maid.setDeltaMovement(velocity.x, Math.max(0.0D, velocity.y) + 0.30D, velocity.z);
+        }
+    }
+
+    /**
+     * Short strafes use velocity rather than navigation, so attack animation
+     * playback does not cancel the movement on the next server tick.
+     */
+    private static void maintainCombatStrafe(EntityMaid maid, LivingEntity target,
+                                             CombatState state, double distance) {
+        if (state.strafeTicks <= 0) {
+            if (state.strafeCooldown > 0 || distance < 10.0D || distance > 36.0D) {
+                maid.getNavigation().stop();
+                state.navigationGoal = null;
+                state.navigationCooldown = 0;
+                return;
+            }
+            state.strafeTicks = 10;
+            state.strafeCooldown = 46;
+        }
+
+        Vec3 towardTarget = target.position().subtract(maid.position());
+        towardTarget = new Vec3(towardTarget.x, 0.0D, towardTarget.z);
+        if (towardTarget.lengthSqr() < 1.0E-4D) {
+            towardTarget = new Vec3(0.0D, 0.0D, 1.0D);
+        }
+        towardTarget = towardTarget.normalize();
+
+        Vec3 side = new Vec3(-towardTarget.z, 0.0D, towardTarget.x);
+        double sign = state.dodgeRight ? 1.0D : -1.0D;
+        Vec3 lateral = side.scale(sign);
+        AABB probe = maid.getBoundingBox().move(lateral.scale(0.55D));
+        if (!maid.level().noCollision(maid, probe)) {
+            lateral = lateral.scale(-1.0D);
+            probe = maid.getBoundingBox().move(lateral.scale(0.55D));
+        }
+        if (!maid.level().noCollision(maid, probe)) {
+            state.strafeTicks = 0;
+            maid.getNavigation().stop();
+            state.navigationGoal = null;
+            return;
+        }
+
+        maid.getNavigation().stop();
+        state.navigationGoal = null;
+        state.navigationCooldown = 0;
+
+        Vec3 current = maid.getDeltaMovement();
+        Vec3 drift = lateral.scale(0.17D).add(towardTarget.scale(distance > IDEAL_RANGE ? 0.025D : -0.015D));
+        maid.setDeltaMovement(
+                current.x * 0.52D + drift.x,
+                current.y,
+                current.z * 0.52D + drift.z
+        );
+        state.strafeTicks--;
+    }
+
+    /**
      * Predict a committed melee approach. This is intentionally selective:
      * idle enemies nearby do not make the maid dodge repeatedly.
      */
@@ -367,20 +545,6 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
             state.dashCooldown = 44;
             play(patch, AnimsEnderblaster.ENDERBLASTER_TWOHAND_PISTOLERO);
             return;
-        }
-
-        // Controlled strafe: one short reposition every few seconds at mid-range,
-        // not a new random path every few server ticks.
-        if (distance >= 12.0D && distance <= 34.0D && state.strafeCooldown <= 0) {
-            state.strafeCooldown = 64;
-            Vec3 away = maid.position().subtract(target.position());
-            away = new Vec3(away.x, 0.0D, away.z);
-            if (away.lengthSqr() < 1.0E-4D) away = new Vec3(1.0D, 0.0D, 0.0D);
-            away = away.normalize();
-            Vec3 side = new Vec3(-away.z, 0.0D, away.x);
-            double sign = maid.getRandom().nextBoolean() ? 1.0D : -1.0D;
-            Vec3 goal = maid.position().add(side.scale(3.5D * sign));
-            navigateTo(maid, goal, state, 0.95D, 30);
         }
 
         if (state.shotsSinceReload >= 8) {
