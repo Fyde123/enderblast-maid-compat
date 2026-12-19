@@ -8,6 +8,7 @@ import net.minecraftforge.fml.common.Mod;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Removes malformed WOM anti-stun tags before WOM/Epic Fight process a
@@ -31,12 +32,21 @@ public final class AntiStunTagSanitizer {
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void onLivingTick(LivingEvent.LivingTickEvent event) {
         LivingEntity entity = event.getEntity();
+        if (entity.level().isClientSide) {
+            return;
+        }
+
+        Set<String> tags = entity.getTags();
+        if (tags.isEmpty()) {
+            return;
+        }
+
         List<String> malformedTags = null;
 
         // WOM checks contains("anti_stunlock:") and then splits the entire
         // tag from the beginning. A prefixed/suffixed foreign tag would
         // therefore also be unsafe for WOM's parser.
-        for (String tag : entity.getTags()) {
+        for (String tag : tags) {
             if (tag.contains(TAG_PREFIX) && !isValidWomTag(tag)) {
                 if (malformedTags == null) {
                     malformedTags = new ArrayList<>();
