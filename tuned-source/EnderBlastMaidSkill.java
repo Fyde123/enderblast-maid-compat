@@ -1067,6 +1067,10 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
             boolean targetingMaid = attacker.getTarget() == maid;
 
             double reach = Math.max(3.25D, 1.6D + attacker.getBbWidth() + maid.getBbWidth());
+            boolean animationCommitted = swinging && (
+                    (targetingMaid && facing > -0.10D && distance <= 8.0D)
+                    || (facing > 0.48D && distance <= reach + 2.0D)
+            );
             boolean aggressiveInReach = attacker.isAggressive()
                     && distance <= reach && facing > 0.35D;
             boolean fastApproach = targetingMaid && closingSpeed > 0.035D
@@ -1074,14 +1078,13 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
             boolean closeCommitted = targetingMaid && distance <= reach + 0.8D
                     && facing > -0.05D;
 
-            if (!swinging && !aggressiveInReach && !fastApproach && !closeCommitted) continue;
+            if (!animationCommitted && !aggressiveInReach && !fastApproach && !closeCommitted) continue;
 
             AttributeInstance attackAttribute = attacker.getAttribute(Attributes.ATTACK_DAMAGE);
             double damage = attackAttribute == null ? 2.0D : Math.max(0.0D, attackAttribute.getValue());
             double timeToContact = closingSpeed > 0.035D
                     ? Math.max(0.0D, distance - reach) / closingSpeed : 9.0D;
-            double urgency = (vanillaSwing ? 2.2D + swingProgress : 0.0D)
-                    + (epicFightWindup ? 3.0D : 0.0D)
+            double urgency = (animationCommitted ? 2.2D + swingProgress : 0.0D)
                     + (aggressiveInReach ? 1.7D : 0.0D)
                     + (fastApproach ? 1.0D : 0.0D)
                     + Math.max(0.0D, damage - 2.0D) * 0.24D
@@ -1091,7 +1094,7 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
             if (score < bestScore) {
                 bestScore = score;
                 best = new ThreatAssessment(attacker, damage, distance,
-                        closingSpeed, swingProgress, swinging);
+                        closingSpeed, swingProgress, animationCommitted);
             }
         }
         return best;
