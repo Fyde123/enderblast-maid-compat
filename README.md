@@ -1,42 +1,39 @@
 # EF-TLM × Weapons of Miracles — Maid Ender Blast (Forge 1.20.1)
 
-Version **1.8.0 Smooth Animation and Threat-Weighted Defense AI** targets Minecraft 1.20.1 Forge 47.4.4, Epic Fight 20.15.4, Touhou Little Maid 1.5.3, EpicFight × Touhou Little Maid 1.3.6, and Weapons of Miracles 2.0.171.
+Version **1.9.0 Stability Rollback and Safer Combat AI** targets Minecraft 1.20.1 Forge 47.4.4, Epic Fight 20.15.4, Touhou Little Maid 1.5.3, EpicFight × Touhou Little Maid 1.3.6, and Weapons of Miracles 2.0.171.
 
-## 1.8.0 animation and defensive behavior
+## Why 1.9.0 rolls back animation code
 
-- Attack chains no longer cut immediately at the end of the final hit-contact window. The controller allows the current animation to reach its final recovery pose before starting the next move.
-- WOM animation changes use an additional Epic Fight transition blend modifier to soften pose changes between attacks and evades.
-- Lateral combat strafing eases into and out of movement instead of applying a sharp first-tick velocity impulse.
-- Enemy threat analysis checks vanilla swing progress and Epic Fight's active AttackAnimation wind-up/contact phase via the enemy MobPatch, plus facing direction, closing velocity, target intent, and the mob's Attack Damage attribute.
-- Aggressive mobs entering close melee reach are assessed even if their target assignment has not yet updated to the maid.
-- Higher-damage attackers receive higher threat priority and a longer dodge reaction cooldown, reducing repeated evade-animation restarts during one attack.
-- Dodge directions are checked for both collision clearance and a safe landing/support block. The maid avoids stepping off ledges merely to evade.
+Version 1.8.0 introduced custom animation blending and per-mob Epic Fight attack-animation inspection. After reports of client crashes and worse combat behavior, those additions have been removed. Version 1.9.0 returns to the previously compiled 1.7 controller structure and keeps Epic Fight/WOM's native animation transition timing (transition modifier 0.0F). No custom MobPatch or AttackAnimation inspection is performed on enemy mobs.
 
-## 1.7.0 wall-aware melee and fall protection
+## 1.9.0 safety and animation fixes
 
-- Close-range melee combos require multi-height block-ray coverage across the target hitbox. If blocks obstruct most of the attack corridor, the maid does not start or chain a close-range attack.
-- Emergency climb movement also refuses to start its close-range attack when that melee corridor is blocked.
-- The controller searches reachable melee approach angles around the target to get around one- or two-block cover.
-- When the target is more than 30 blocks away, the maid attempts a catch-up teleport to a verified safe position 2.8–6 blocks from the target. It never selects the target's occupied position.
-- Catch-up placement requires a sturdy support block, clear maid-sized headroom, no fluid at the feet/head, and no nearby hazards such as lava, fire, cactus, magma, berry bushes, wither roses, powder snow, or campfires.
-- A remembered combat target can remain locked up to 256 blocks so catch-up has time to act.
-- Emergency triple-jump recovery requires the maid to be grounded, sufficient headroom, and a safe landing surface ahead. Its vertical impulses are reduced.
-- Tall-target aerial attacks require a clear multi-height melee corridor and a safe landing route. Routine close-combat combos do not select Tishnaw or Jumpkick.
+- The next attack chain waits until near the end of the current attack animation, preserving its recovery pose instead of cutting immediately after hit contact.
+- Native Epic Fight/WOM transition timing is retained; no custom 0.06-second animation blend override is sent.
+- Combat strafe velocity eases in more gently to reduce sudden sideways snaps.
+- Enemy threat analysis uses vanilla swing progress, target assignment, aggressive state, facing, approach velocity, melee reach, and the Attack Damage attribute. High-damage threats receive higher priority and a longer dodge cooldown.
+- The threat analyzer does not inspect enemy Epic Fight MobPatch instances. This intentionally removes the extra runtime path introduced in 1.8.0.
+- Dodge directions require collision clearance and a safe landing/support block. If every direction is unsafe, the maid holds position rather than stepping off a ledge.
+- Close melee checks 27 block-only rays spanning three attack origins, three horizontal hitbox samples, and three target heights. At most two rays may be blocked before the controller refuses to start the close-range attack.
+- Catch-up teleport is only attempted while the maid is grounded and not swimming. Safe landing search is anchored to the maid's current elevation, not the target's elevation.
+- Teleport positions must have sturdy support, open headroom, no fluid, and no listed hazard blocks. Candidate positions remain only 3–5.2 blocks from the target.
+- Jump recovery uses a lower first impulse and one small second impulse; the third vertical impulse is disabled.
+- Tall-target aerial attacks remain available only when the target is within one block of the maid's elevation and the forward landing path has support at multiple samples. The controller no longer adds a second vertical impulse to this attack.
 
 ## Earlier combat behavior retained
 
-- Automatic target detection, Ender Blaster shooting, Two-Hand/One-Hand WOM moves, and water-aware navigation.
-- Collision-aware evasions, wall-aware firing-position search, and suppression of TLM owner-follow teleport while fighting.
-- Tall-target aerial attacks with a cautious movement assist and cooldown.
-- Existing EnderBullet projectile spawning and original WOM attack animations.
-
-## Combat behavior
-
-- Detection radius for newly acquired targets: 64 blocks.
-- Firing range: up to 48 blocks.
-- Preferred range: around 22 blocks.
+- Automatic hostile target detection, Ender Blaster shooting, One-Hand/Two-Hand WOM moves, and water-aware navigation.
+- Suppression of TLM owner-follow teleport during active combat, with return-to-owner navigation when combat ends.
+- Wall-aware firing position search and close-melee obstruction handling.
+- Existing EnderBullet projectile spawning and native WOM attack animations.
 - Two-Hand requires an Ender Blaster in both the maid's main hand and offhand.
-- The controller reads the resolved WOM holding style instead of forcing an artificial Two-Hand style.
+
+## Combat settings
+
+- New target detection range: 64 blocks.
+- Ranged firing range: up to 48 blocks.
+- Preferred ranged distance: around 22 blocks.
+- Target memory leash: 256 blocks, with catch-up attempted when the target is more than 32 blocks away.
 
 ## Skill book
 
@@ -50,6 +47,6 @@ Hold the book and right-click the maid, then set her task to Fight Mode.
 
 ## Build and test status
 
-GitHub Actions reconstructs the source archive, overlays the reviewed 1.8.0 controller, and builds/reobfuscates with ForgeGradle. Download the artifact named `enderblast-maid-compat-1.8.0` from the successful workflow run.
+GitHub Actions reconstructs the source archive, overlays the reviewed 1.9.0 controller, and builds/reobfuscates with ForgeGradle. Download the artifact named `enderblast-maid-compat-1.9.0` from the successful workflow run.
 
-Build success verifies compilation and reobfuscation, **not in-game behavior**. The mod cannot force the Minecraft client to render at 60 FPS: actual frame rate still depends on the client, graphics settings, mods, CPU, GPU, and display. This version targets smoother animation transitions and less abrupt AI movement, while in-game testing is still needed to assess the visible result. Attack Damage is used as a threat estimate; custom mob abilities can deal additional damage beyond that attribute.
+Build success verifies compilation and reobfuscation, not client stability or gameplay behavior. The 1.8.0 crash cause cannot be proven without the user's `latest.log` or crash report. Version 1.9.0 removes the custom Epic Fight enemy-patch scan and custom animation transition override as a stability-oriented rollback. In-game testing is still required for animation feel, teleport placement, melee obstruction detection, and fall-damage behavior.
