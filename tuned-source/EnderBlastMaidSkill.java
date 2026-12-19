@@ -8,6 +8,8 @@ import net.EFTLM.EF.Skill.WeaponInnate.WeaponInnateSkill;
 import net.minecraft.core.Direction;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.ai.attributes.AttributeInstance;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.ai.behavior.EntityTracker;
 import net.minecraft.world.entity.ai.memory.MemoryModuleType;
 import net.minecraft.world.entity.monster.Monster;
@@ -57,7 +59,9 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
     // TLM's CORE follow-owner task derives its teleport threshold from this radius:
     // teleport starts at roughly restrictRadius + 2 blocks.
     private static final int COMBAT_OWNER_FOLLOW_RADIUS = 1024;
-    private static final double INCOMING_THREAT_RANGE = 5.6D;
+    private static final double INCOMING_THREAT_RANGE = 8.0D;
+    private static final float EXTRA_ANIMATION_BLEND = 0.06F;
+    private static final float ATTACK_CHAIN_END_MARGIN = 0.075F;
     private static final double MAX_TARGET_LEASH_DISTANCE = 256.0D;
     private static final double TARGET_CATCHUP_TELEPORT_DISTANCE = 30.0D;
     private static final double TARGET_TELEPORT_MIN_GAP = 2.8D;
@@ -189,9 +193,10 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         // Check every nearby hostile, not only the current attack target. Mobs
         // often stop moving during their wind-up, so a swing/facing check is
         // combined with approach velocity.
-        LivingEntity incomingThreat = findIncomingThreat(maid);
+        ThreatAssessment incomingThreat = findIncomingThreat(maid);
         if (incomingThreat != null && state.dodgeCooldown <= 0) {
-            performPreciseDodge(maid, patch, state, twoHand, incomingThreat);
+            performPreciseDodge(maid, patch, state, twoHand,
+                    incomingThreat.attacker, incomingThreat.damage, incomingThreat.swinging);
             return;
         }
 
@@ -988,68 +993,117 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         state.navigationCooldown = 0;
 
         Vec3 current = maid.getDeltaMovement();
-        Vec3 drift = lateral.scale(0.17D).add(towardTarget.scale(distance > IDEAL_RANGE ? 0.025D : -0.015D));
+        Vec3 drift = lateral.scale(0.11D).add(towardTarget.scale(distance > IDEAL_RANGE ? 0.018D : -0.010D));
+        // Ease in/out the lateral motion so the 10-tick strafe window does not
+        // kick the maid abruptly sideways at its first or last tick.
         maid.setDeltaMovement(
-                current.x * 0.52D + drift.x,
+                current.x * 0.78D + drift.x * 0.22D,
                 current.y,
-                current.z * 0.52D + drift.z
+                current.z * 0.78D + drift.z * 0.22D
         );
         state.strafeTicks--;
     }
 
+    private static final class ThreatAssessment {
+        private final Mob attacker;
+        private final double damage;
+        private final double distance;
+        private final double closingSpeed;
+        private final float swingProgress;
+        private final boolean swinging;
+
+        private ThreatAssessment(Mob attacker, double damage, double distance,
+                                 double closingSpeed, float swingProgress, boolean swinging) {
+            this.attacker = attacker;
+            this.damage = damage;
+            this.distance = distance;
+            this.closingSpeed = closingSpeed;
+            this.swingProgress = swingProgress;
+            this.swinging = swinging;
+        }
+    }
+
     /**
-     * Find the nearest hostile mob that is actually committed to attacking the
-     * maid. Swing progress catches stationary wind-ups; velocity and facing
-     * catch contact-style enemies that do not animate a conventional swing.
+     * Assess nearby attackers by attack animation, facing, approach speed,
+     * target intent and their Attack Damage attribute. Some mobs do not expose
+     * a conventional swing, so an aggressive mob entering its real melee reach
+     * is also treated as an immediate threat.
      */
-    private static LivingEntity findIncomingThreat(EntityMaid maid) {
-        AABB area = maid.getBoundingBox().inflate(INCOMING_THREAT_RANGE, 3.0D, INCOMING_THREAT_RANGE);
+    private static ThreatAssessment findIncomingThreat(EntityMaid maid) {
+        AABB area = maid.getBoundingBox().inflate(INCOMING_THREAT_RANGE, 4.0D, INCOMING_THREAT_RANGE);
         List<Mob> attackers = maid.level().getEntitiesOfClass(
                 Mob.class, area,
-                mob -> mob.isAlive() && !mob.isRemoved()
-                        && mob.getTarget() == maid && !maid.isAlliedTo(mob)
+                mob -> mob.isAlive() && !mob.isRemoved() && !maid.isAlliedTo(mob)
+                        && (mob.getTarget() == maid
+                        || (mob.isAggressive() && mob.distanceToSqr(maid) <= 16.0D))
         );
 
-        Mob best = null;
+        ThreatAssessment best = null;
         double bestScore = Double.MAX_VALUE;
         for (Mob attacker : attackers) {
             double distanceSqr = maid.distanceToSqr(attacker);
             if (distanceSqr > INCOMING_THREAT_RANGE * INCOMING_THREAT_RANGE) continue;
+            double distance = Math.sqrt(distanceSqr);
 
             Vec3 toMaid = maid.position().subtract(attacker.position());
             toMaid = new Vec3(toMaid.x, 0.0D, toMaid.z);
             if (toMaid.lengthSqr() < 1.0E-4D) toMaid = new Vec3(1.0D, 0.0D, 0.0D);
             toMaid = toMaid.normalize();
 
-            Vec3 attackerLook = attacker.getLookAngle();
-            Vec3 flatLook = new Vec3(attackerLook.x, 0.0D, attackerLook.z);
+            Vec3 look = attacker.getLookAngle();
+            Vec3 flatLook = new Vec3(look.x, 0.0D, look.z);
             double facing = flatLook.lengthSqr() < 1.0E-4D
                     ? 0.0D : flatLook.normalize().dot(toMaid);
 
             Vec3 relativeVelocity = attacker.getDeltaMovement().subtract(maid.getDeltaMovement());
             double closingSpeed = relativeVelocity.dot(toMaid);
-            boolean swinging = attacker.getAttackAnim(0.0F) > 0.12F;
+            float swingProgress = attacker.getAttackAnim(0.0F);
+            boolean swinging = swingProgress > 0.08F && swingProgress < 0.98F;
+            boolean targetingMaid = attacker.getTarget() == maid;
 
-            boolean imminent = swinging
-                    || (closingSpeed > 0.015D && facing > -0.15D)
-                    || (distanceSqr <= 9.0D && facing > 0.25D);
-            if (!imminent) continue;
+            double reach = Math.max(3.25D, 1.6D + attacker.getBbWidth() + maid.getBbWidth());
+            boolean aggressiveInReach = attacker.isAggressive()
+                    && distance <= reach && facing > 0.35D;
+            boolean fastApproach = targetingMaid && closingSpeed > 0.035D
+                    && facing > 0.10D && distance <= 7.5D;
+            boolean closeCommitted = targetingMaid && distance <= reach + 0.8D
+                    && facing > -0.05D;
 
-            double score = Math.sqrt(distanceSqr)
-                    - (swinging ? 1.25D : 0.0D)
-                    - Math.max(0.0D, closingSpeed) * 1.5D;
+            if (!swinging && !aggressiveInReach && !fastApproach && !closeCommitted) continue;
+
+            AttributeInstance attackAttribute = attacker.getAttribute(Attributes.ATTACK_DAMAGE);
+            double damage = attackAttribute == null ? 2.0D : Math.max(0.0D, attackAttribute.getValue());
+            double timeToContact = closingSpeed > 0.035D
+                    ? Math.max(0.0D, distance - reach) / closingSpeed : 9.0D;
+            double urgency = (swinging ? 2.2D + swingProgress : 0.0D)
+                    + (aggressiveInReach ? 1.7D : 0.0D)
+                    + (fastApproach ? 1.0D : 0.0D)
+                    + Math.max(0.0D, damage - 2.0D) * 0.24D
+                    + Math.max(0.0D, 1.0D - timeToContact) * 1.4D;
+            double score = distance - urgency;
+
             if (score < bestScore) {
-                best = attacker;
                 bestScore = score;
+                best = new ThreatAssessment(attacker, damage, distance,
+                        closingSpeed, swingProgress, swinging);
             }
         }
         return best;
     }
 
+    private static boolean hasSafeDodgeSpace(EntityMaid maid, Vec3 offset) {
+        AABB moved = maid.getBoundingBox().move(offset);
+        if (!maid.level().noCollision(maid, moved)) return false;
+        if (maid.isInWaterOrBubble()) return true;
+        return findSafeLandingFeet(maid, maid.getX() + offset.x,
+                maid.getZ() + offset.z, maid.blockPosition().getY()) != null;
+    }
+
     /** Collision-aware lateral burst, with a small retreat from the attacker. */
     private static void performPreciseDodge(EntityMaid maid, MaidPatch<?> patch,
                                             CombatState state, boolean twoHand,
-                                            LivingEntity threat) {
+                                            LivingEntity threat, double threatDamage,
+                                            boolean threatSwinging) {
         Vec3 away = maid.position().subtract(threat.position());
         away = new Vec3(away.x, 0.0D, away.z);
         if (away.lengthSqr() < 1.0E-4D) away = new Vec3(1.0D, 0.0D, 0.0D);
@@ -1058,8 +1112,8 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         Vec3 side = new Vec3(-away.z, 0.0D, away.x);
         Vec3 leftProbe = side.scale(0.85D);
         Vec3 rightProbe = side.scale(-0.85D);
-        boolean leftClear = maid.level().noCollision(maid, maid.getBoundingBox().move(leftProbe));
-        boolean rightClear = maid.level().noCollision(maid, maid.getBoundingBox().move(rightProbe));
+        boolean leftClear = hasSafeDodgeSpace(maid, leftProbe);
+        boolean rightClear = hasSafeDodgeSpace(maid, rightProbe);
 
         Vec3 lateral;
         if (leftClear && rightClear) {
@@ -1071,14 +1125,19 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         } else if (rightClear) {
             state.dodgeRight = true;
             lateral = side.scale(-1.0D);
-        } else {
-            // If both sides are blocked, move directly out of the hit path.
+        } else if (hasSafeDodgeSpace(maid, away.scale(0.65D))) {
+            // Retreat only if there is safe ground behind the maid.
             lateral = away;
+        } else {
+            // No safe sidestep or retreat exists; hold position rather than
+            // dodging off a ledge into guaranteed fall damage.
+            lateral = Vec3.ZERO;
         }
 
         double distance = maid.distanceTo(threat);
-        double lateralStrength = distance < 2.6D ? 0.72D : 0.58D;
-        Vec3 burst = lateral.scale(lateralStrength).add(away.scale(0.18D));
+        double damageFactor = threatDamage >= 7.0D ? 1.0D : 0.72D;
+        double lateralStrength = (distance < 2.6D ? 0.58D : 0.46D) * damageFactor;
+        Vec3 burst = lateral.scale(lateralStrength).add(away.scale(threatDamage >= 7.0D ? 0.24D : 0.14D));
         Vec3 current = maid.getDeltaMovement();
 
         maid.getNavigation().stop();
@@ -1090,7 +1149,7 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         state.navigationGoal = null;
         state.navigationCooldown = 0;
         state.strafeTicks = 0;
-        state.dodgeCooldown = 11;
+        state.dodgeCooldown = threatDamage >= 7.0D ? 24 : (threatSwinging ? 20 : 16);
         maid.getLookControl().setLookAt(threat, 30.0F, 30.0F);
 
         if (twoHand) {
@@ -1118,7 +1177,14 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         }
 
         AttackAnimation.Phase finalPhase = attack.phases[attack.phases.length - 1];
-        return player.getElapsedTime() >= finalPhase.contact;
+        // Do not cut the visible recovery part immediately after hit contact.
+        // Begin the next move only near the end of the current animation so
+        // Epic Fight can blend from a meaningful final pose instead of snapping.
+        float smoothChainTime = Math.max(
+                finalPhase.contact,
+                current.getTotalTime() - ATTACK_CHAIN_END_MARGIN
+        );
+        return player.getElapsedTime() >= smoothChainTime;
     }
 
     private static void runTwoHandTactics(EntityMaid maid, MaidPatch<?> patch,
@@ -1239,7 +1305,7 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
     private static boolean play(MaidPatch<?> patch,
                                 AnimationAccessor<? extends StaticAnimation> animation) {
         if (animation == null || !animation.isPresent()) return false;
-        patch.playAnimationSynchronized(animation, 0.0F);
+        patch.playAnimationSynchronized(animation, EXTRA_ANIMATION_BLEND);
         return true;
     }
 }
