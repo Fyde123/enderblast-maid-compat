@@ -7,7 +7,7 @@ Version **1.8.0 Smooth Animation and Threat-Weighted Defense AI** targets Minecr
 - Attack chains no longer cut immediately at the end of the final hit-contact window. The controller allows the current animation to reach its final recovery pose before starting the next move.
 - WOM animation changes use an additional Epic Fight transition blend modifier to soften pose changes between attacks and evades.
 - Lateral combat strafing eases into and out of movement instead of applying a sharp first-tick velocity impulse.
-- Enemy threat analysis checks attack swing progress, facing direction, closing velocity, target intent, and the mob's Attack Damage attribute.
+- Enemy threat analysis checks vanilla swing progress and Epic Fight's active AttackAnimation wind-up/contact phase via the enemy MobPatch, plus facing direction, closing velocity, target intent, and the mob's Attack Damage attribute.
 - Aggressive mobs entering close melee reach are assessed even if their target assignment has not yet updated to the maid.
 - Higher-damage attackers receive higher threat priority and a longer dodge reaction cooldown, reducing repeated evade-animation restarts during one attack.
 - Dodge directions are checked for both collision clearance and a safe landing/support block. The maid avoids stepping off ledges merely to evade.
