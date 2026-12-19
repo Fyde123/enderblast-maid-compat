@@ -20,7 +20,6 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.core.BlockPos;
-import com.mojang.datafixers.util.Pair;
 import reascer.wom.gameasset.animations.weapons.AnimsEnderblaster;
 import reascer.wom.world.item.WOMItems;
 import yesman.epicfight.api.animation.Animator;
@@ -28,8 +27,6 @@ import yesman.epicfight.api.animation.AnimationPlayer;
 import yesman.epicfight.api.animation.AnimationManager.AnimationAccessor;
 import yesman.epicfight.api.animation.types.AttackAnimation;
 import yesman.epicfight.api.animation.types.StaticAnimation;
-import yesman.epicfight.world.capabilities.EpicFightCapabilities;
-import yesman.epicfight.world.capabilities.entitypatch.MobPatch;
 import yesman.epicfight.world.capabilities.item.CapabilityItem;
 
 import java.util.List;
@@ -63,12 +60,11 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
     // teleport starts at roughly restrictRadius + 2 blocks.
     private static final int COMBAT_OWNER_FOLLOW_RADIUS = 1024;
     private static final double INCOMING_THREAT_RANGE = 8.0D;
-    private static final float EXTRA_ANIMATION_BLEND = 0.06F;
-    private static final float ATTACK_CHAIN_END_MARGIN = 0.075F;
     private static final double MAX_TARGET_LEASH_DISTANCE = 256.0D;
-    private static final double TARGET_CATCHUP_TELEPORT_DISTANCE = 30.0D;
-    private static final double TARGET_TELEPORT_MIN_GAP = 2.8D;
-    private static final double TARGET_TELEPORT_MAX_GAP = 6.0D;
+    private static final double TARGET_CATCHUP_TELEPORT_DISTANCE = 32.0D;
+    private static final double TARGET_TELEPORT_MIN_GAP = 3.0D;
+    private static final double TARGET_TELEPORT_MAX_GAP = 5.2D;
+    private static final float ATTACK_CHAIN_END_MARGIN = 0.10F;
     private static final double OWNER_RETURN_DISTANCE_FLOOR = 3.0D;
     private static final double TALL_TARGET_MIN_HEIGHT = 1.95D;
     private static final double TALL_TARGET_MIN_RANGE = 2.0D;
@@ -168,7 +164,8 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         // safe position near it. This is deliberately separate from TLM's
         // owner-follow teleport and never chooses the target's occupied block.
         if (distance > TARGET_CATCHUP_TELEPORT_DISTANCE
-                && state.targetCatchupTeleportCooldown <= 0) {
+                && state.targetCatchupTeleportCooldown <= 0
+                && maid.onGround() && !inWater) {
             state.targetCatchupTeleportCooldown = 40;
             Vec3 safeTargetSide = findSafeTeleportPosition(maid, target);
             if (safeTargetSide != null) {
@@ -459,16 +456,29 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
 
         double targetX = clampToBox(originX, box.minX, box.maxX);
         double targetZ = clampToBox(originZ, box.minZ, box.maxZ);
+        double towardX = originX - targetX;
+        double towardZ = originZ - targetZ;
+        double towardLength = Math.sqrt(towardX * towardX + towardZ * towardZ);
+        if (towardLength < 1.0E-4D) towardLength = 1.0D;
+        double sideX = -towardZ / towardLength;
+        double sideZ = towardX / towardLength;
+        double[] lateralSamples = new double[]{-0.24D, 0.0D, 0.24D};
         for (double originHeight : originHeights) {
             Vec3 from = new Vec3(originX, originY + originHeight, originZ);
-            for (double targetHeight : targetHeights) {
-                double y = box.minY + (box.maxY - box.minY) * targetHeight;
-                Vec3 to = new Vec3(targetX, y, targetZ);
-                totalRays++;
-                if (isClearBlockRay(maid, from, to)) clearRays++;
+            for (double lateral : lateralSamples) {
+                double sampleX = clampToBox(targetX + sideX * lateral, box.minX, box.maxX);
+                double sampleZ = clampToBox(targetZ + sideZ * lateral, box.minZ, box.maxZ);
+                for (double targetHeight : targetHeights) {
+                    double y = box.minY + (box.maxY - box.minY) * targetHeight;
+                    Vec3 to = new Vec3(sampleX, y, sampleZ);
+                    totalRays++;
+                    if (isClearBlockRay(maid, from, to)) clearRays++;
+                }
             }
         }
-        return totalRays > 0 && clearRays >= 7;
+        // Require almost the entire sampled attack corridor to be clear.
+        // A single small gap around a block is not enough to permit melee.
+        return totalRays > 0 && clearRays >= totalRays - 2;
     }
 
     private static double clampToBox(double value, double min, double max) {
@@ -549,7 +559,10 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         double[] radii = new double[]{3.0D, 4.0D, 5.0D, 6.0D};
         Vec3 best = null;
         double bestScore = Double.MAX_VALUE;
-        int baseY = BlockPos.containing(target.getX(), target.getY(), target.getZ()).getY();
+        // Anchor catch-up to the maid's current elevation, not the target's.
+        // This prevents a target on a cliff or high tree from pulling the maid
+        // into a large vertical drop during relocation.
+        int baseY = maid.blockPosition().getY();
         for (double radius : radii) {
             for (int step = 0; step < 24; step++) {
                 double angle = Math.PI * 2.0D * step / 24.0D;
@@ -584,13 +597,16 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         Vec3 flat = new Vec3(direction.x, 0.0D, direction.z);
         if (flat.lengthSqr() < 1.0E-4D) return true;
         flat = flat.normalize();
-        double[] landingDistances = new double[]{1.6D, 2.6D, 3.6D};
+        double[] landingDistances = new double[]{0.8D, 1.6D, 2.4D, 3.2D};
+        int safeSamples = 0;
         for (double distance : landingDistances) {
             double x = maid.getX() + flat.x * distance;
             double z = maid.getZ() + flat.z * distance;
-            if (findSafeLandingFeet(maid, x, z, baseFeetY) != null) return true;
+            if (findSafeLandingFeet(maid, x, z, baseFeetY) != null) safeSamples++;
         }
-        return false;
+        // A jump needs continuous support along most of its projected landing
+        // route; one isolated safe block beyond a wide gap is not sufficient.
+        return safeSamples >= 3;
     }
 
     private static Vec3 chooseSafeJumpDirection(EntityMaid maid, Vec3 towardTarget,
@@ -810,11 +826,11 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         // Keep the total vertical arc below the usual fall-damage threshold.
         // The three impulses are close together and intentionally modest.
         state.emergencySecondJumpTicks = 2;
-        state.emergencyThirdJumpTicks = 4;
+        state.emergencyThirdJumpTicks = 0;
 
         maid.setDeltaMovement(
                 current.x * 0.20D + horizontalBurst.x,
-                Math.max(current.y, inWater ? 0.40D : 0.44D),
+                Math.max(current.y, inWater ? 0.36D : 0.40D),
                 current.z * 0.20D + horizontalBurst.z
         );
         maid.getLookControl().setLookAt(target, 30.0F, 30.0F);
@@ -867,6 +883,7 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
                 && distance <= TALL_TARGET_MAX_RANGE
                 && hasAerialHeadroom(maid)
                 && hasClearMeleeLane(maid, target)
+                && Math.abs(target.getY() - maid.getY()) <= 1.0D
                 && hasSafeJumpPath(maid, target.position().subtract(maid.position()));
     }
 
@@ -894,11 +911,11 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         if (!play(patch, jumpAttack)) return false;
 
         Vec3 current = maid.getDeltaMovement();
-        double forwardLaunch = twoHand ? 0.46D : 0.38D;
+        double forwardLaunch = twoHand ? 0.30D : 0.26D;
         maid.getNavigation().stop();
         maid.setDeltaMovement(
                 current.x * 0.12D + towardTarget.x * forwardLaunch,
-                Math.max(0.44D, current.y),
+                Math.max(0.30D, current.y),
                 current.z * 0.12D + towardTarget.z * forwardLaunch
         );
 
@@ -906,7 +923,7 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         state.navigationCooldown = 0;
         state.strafeTicks = 0;
         state.tallTargetJumpCooldown = 100;
-        state.tallTargetSecondJumpTicks = 2;
+        state.tallTargetSecondJumpTicks = 0;
         state.dodgeRight = maid.getRandom().nextBoolean();
         maid.getLookControl().setLookAt(target, 30.0F, 30.0F);
         return true;
@@ -914,16 +931,10 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
 
     /** The second jump impulse is timed inside the active aerial attack. */
     private static void advanceTallTargetDoubleJump(EntityMaid maid, CombatState state) {
-        if (state.tallTargetSecondJumpTicks <= 0) return;
-        state.tallTargetSecondJumpTicks--;
-        if (state.tallTargetSecondJumpTicks == 0) {
-            Vec3 velocity = maid.getDeltaMovement();
-            maid.setDeltaMovement(
-                    velocity.x,
-                    Math.max(0.0D, velocity.y) + 0.14D,
-                    velocity.z
-            );
-        }
+        // Intentionally disabled in 1.9.0. The native WOM aerial animation
+        // remains available for tall targets, but the controller no longer
+        // adds a second upward impulse that could amplify a fall.
+        state.tallTargetSecondJumpTicks = 0;
     }
 
     /** Apply the second upward impulse without adding an idle or attack delay. */
@@ -932,7 +943,7 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
             state.emergencySecondJumpTicks--;
             if (state.emergencySecondJumpTicks == 0) {
                 Vec3 velocity = maid.getDeltaMovement();
-                maid.setDeltaMovement(velocity.x, Math.max(0.0D, velocity.y) + 0.16D, velocity.z);
+                maid.setDeltaMovement(velocity.x, Math.max(0.0D, velocity.y) + 0.08D, velocity.z);
             }
         }
         if (state.emergencyThirdJumpTicks > 0) {
@@ -997,8 +1008,6 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
 
         Vec3 current = maid.getDeltaMovement();
         Vec3 drift = lateral.scale(0.11D).add(towardTarget.scale(distance > IDEAL_RANGE ? 0.018D : -0.010D));
-        // Ease in/out the lateral motion so the 10-tick strafe window does not
-        // kick the maid abruptly sideways at its first or last tick.
         maid.setDeltaMovement(
                 current.x * 0.78D + drift.x * 0.22D,
                 current.y,
@@ -1010,30 +1019,22 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
     private static final class ThreatAssessment {
         private final Mob attacker;
         private final double damage;
-        private final double distance;
-        private final double closingSpeed;
-        private final float swingProgress;
         private final boolean swinging;
 
-        private ThreatAssessment(Mob attacker, double damage, double distance,
-                                 double closingSpeed, float swingProgress, boolean swinging) {
+        private ThreatAssessment(Mob attacker, double damage, boolean swinging) {
             this.attacker = attacker;
             this.damage = damage;
-            this.distance = distance;
-            this.closingSpeed = closingSpeed;
-            this.swingProgress = swingProgress;
             this.swinging = swinging;
         }
     }
 
     /**
-     * Assess nearby attackers by attack animation, facing, approach speed,
-     * target intent and their Attack Damage attribute. Some mobs do not expose
-     * a conventional swing, so an aggressive mob entering its real melee reach
-     * is also treated as an immediate threat.
+     * Vanilla-only threat analysis for runtime stability: no reflective or
+     * per-mob Epic Fight animation patch inspection. It checks swing state,
+     * target intent, facing, approach speed, melee reach, and attack damage.
      */
     private static ThreatAssessment findIncomingThreat(EntityMaid maid) {
-        AABB area = maid.getBoundingBox().inflate(INCOMING_THREAT_RANGE, 4.0D, INCOMING_THREAT_RANGE);
+        AABB area = maid.getBoundingBox().inflate(INCOMING_THREAT_RANGE, 3.0D, INCOMING_THREAT_RANGE);
         List<Mob> attackers = maid.level().getEntitiesOfClass(
                 Mob.class, area,
                 mob -> mob.isAlive() && !mob.isRemoved() && !maid.isAlliedTo(mob)
@@ -1060,13 +1061,11 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
 
             Vec3 relativeVelocity = attacker.getDeltaMovement().subtract(maid.getDeltaMovement());
             double closingSpeed = relativeVelocity.dot(toMaid);
-            float swingProgress = attacker.getAttackAnim(0.0F);
-            boolean vanillaSwing = swingProgress > 0.08F && swingProgress < 0.98F;
-            boolean epicFightWindup = isEpicFightAttackWindup(attacker);
-            boolean swinging = vanillaSwing || epicFightWindup;
+            boolean swinging = attacker.getAttackAnim(0.0F) > 0.08F
+                    && attacker.getAttackAnim(0.0F) < 0.98F;
             boolean targetingMaid = attacker.getTarget() == maid;
-
             double reach = Math.max(3.25D, 1.6D + attacker.getBbWidth() + maid.getBbWidth());
+
             boolean animationCommitted = swinging && (
                     (targetingMaid && facing > -0.10D && distance <= 8.0D)
                     || (facing > 0.48D && distance <= reach + 2.0D)
@@ -1077,47 +1076,24 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
                     && facing > 0.10D && distance <= 7.5D;
             boolean closeCommitted = targetingMaid && distance <= reach + 0.8D
                     && facing > -0.05D;
-
             if (!animationCommitted && !aggressiveInReach && !fastApproach && !closeCommitted) continue;
 
             AttributeInstance attackAttribute = attacker.getAttribute(Attributes.ATTACK_DAMAGE);
             double damage = attackAttribute == null ? 2.0D : Math.max(0.0D, attackAttribute.getValue());
             double timeToContact = closingSpeed > 0.035D
                     ? Math.max(0.0D, distance - reach) / closingSpeed : 9.0D;
-            double urgency = (animationCommitted ? 2.2D + swingProgress : 0.0D)
-                    + (aggressiveInReach ? 1.7D : 0.0D)
-                    + (fastApproach ? 1.0D : 0.0D)
-                    + Math.max(0.0D, damage - 2.0D) * 0.24D
-                    + Math.max(0.0D, 1.0D - timeToContact) * 1.4D;
+            double urgency = (animationCommitted ? 2.2D : 0.0D)
+                    + (aggressiveInReach ? 1.5D : 0.0D)
+                    + (fastApproach ? 0.9D : 0.0D)
+                    + Math.max(0.0D, damage - 2.0D) * 0.22D
+                    + Math.max(0.0D, 1.0D - timeToContact) * 1.2D;
             double score = distance - urgency;
-
             if (score < bestScore) {
                 bestScore = score;
-                best = new ThreatAssessment(attacker, damage, distance,
-                        closingSpeed, swingProgress, animationCommitted);
+                best = new ThreatAssessment(attacker, damage, animationCommitted);
             }
         }
         return best;
-    }
-
-    /** Detect Epic Fight attack animations from the anticipation phase through contact. */
-    private static boolean isEpicFightAttackWindup(Mob attacker) {
-        MobPatch<?> patch = EpicFightCapabilities.getEntityPatch(attacker, MobPatch.class);
-        if (patch == null) return false;
-        Pair<AnimationPlayer, AttackAnimation> activeAttack =
-                patch.getAnimator().findFor(AttackAnimation.class);
-        if (activeAttack == null) return false;
-
-        AnimationPlayer player = activeAttack.getFirst();
-        AttackAnimation animation = activeAttack.getSecond();
-        if (player == null || player.isEnd() || animation == null || animation.phases.length == 0) {
-            return false;
-        }
-
-        float elapsed = player.getElapsedTime();
-        AttackAnimation.Phase phase = animation.getPhaseByTime(elapsed);
-        return elapsed >= Math.max(0.0F, phase.antic - 0.08F)
-                && elapsed <= phase.contact + 0.06F;
     }
 
     private static boolean hasSafeDodgeSpace(EntityMaid maid, Vec3 offset) {
@@ -1155,18 +1131,17 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
             state.dodgeRight = true;
             lateral = side.scale(-1.0D);
         } else if (hasSafeDodgeSpace(maid, away.scale(0.65D))) {
-            // Retreat only if there is safe ground behind the maid.
             lateral = away;
         } else {
-            // No safe sidestep or retreat exists; hold position rather than
-            // dodging off a ledge into guaranteed fall damage.
+            // Stay grounded if every escape direction leads off a ledge or
+            // into a wall. Survival takes priority over a forced dodge.
             lateral = Vec3.ZERO;
         }
 
         double distance = maid.distanceTo(threat);
         double damageFactor = threatDamage >= 7.0D ? 1.0D : 0.72D;
         double lateralStrength = (distance < 2.6D ? 0.58D : 0.46D) * damageFactor;
-        Vec3 burst = lateral.scale(lateralStrength).add(away.scale(threatDamage >= 7.0D ? 0.24D : 0.14D));
+        Vec3 burst = lateral.scale(lateralStrength).add(away.scale(threatDamage >= 7.0D ? 0.22D : 0.12D));
         Vec3 current = maid.getDeltaMovement();
 
         maid.getNavigation().stop();
@@ -1178,7 +1153,7 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         state.navigationGoal = null;
         state.navigationCooldown = 0;
         state.strafeTicks = 0;
-        state.dodgeCooldown = threatDamage >= 7.0D ? 24 : (threatSwinging ? 20 : 16);
+        state.dodgeCooldown = threatDamage >= 7.0D ? 22 : (threatSwinging ? 16 : 13);
         maid.getLookControl().setLookAt(threat, 30.0F, 30.0F);
 
         if (twoHand) {
@@ -1206,14 +1181,10 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         }
 
         AttackAnimation.Phase finalPhase = attack.phases[attack.phases.length - 1];
-        // Do not cut the visible recovery part immediately after hit contact.
-        // Begin the next move only near the end of the current animation so
-        // Epic Fight can blend from a meaningful final pose instead of snapping.
-        float smoothChainTime = Math.max(
-                finalPhase.contact,
-                current.getTotalTime() - ATTACK_CHAIN_END_MARGIN
-        );
-        return player.getElapsedTime() >= smoothChainTime;
+        // Preserve the animation's recovery pose. Chain near its real end,
+        // rather than cutting as soon as the last hitbox contact has ended.
+        float chainAt = Math.max(finalPhase.contact, current.getTotalTime() - ATTACK_CHAIN_END_MARGIN);
+        return player.getElapsedTime() >= chainAt;
     }
 
     private static void runTwoHandTactics(EntityMaid maid, MaidPatch<?> patch,
@@ -1334,7 +1305,9 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
     private static boolean play(MaidPatch<?> patch,
                                 AnimationAccessor<? extends StaticAnimation> animation) {
         if (animation == null || !animation.isPresent()) return false;
-        patch.playAnimationSynchronized(animation, EXTRA_ANIMATION_BLEND);
+        // Keep Epic Fight's native transition timing. Avoid custom blend
+        // overrides, which caused instability in the previous 1.8.0 build.
+        patch.playAnimationSynchronized(animation, 0.0F);
         return true;
     }
 }
