@@ -29,7 +29,7 @@ jobs:
         with:
           gradle-version: '8.8'
 
-      - name: Reconstruct and verify version 1.1.0 source
+      - name: Reconstruct and verify source archive, then overlay stable combat AI 1.2.0
         shell: bash
         run: |
           set -euo pipefail
@@ -39,8 +39,14 @@ jobs:
           tar -xzf source-project.tar.gz -C source
           test -f source/build.gradle
           test -f source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
-          grep -q "version = '1.1.0'" source/build.gradle
+          test -f tuned-source/EnderBlastMaidSkill.java
+          cp tuned-source/EnderBlastMaidSkill.java source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
+          sed -i "s/version = '1.1.0'/version = '1.2.0'/" source/build.gradle
+          sed -i 's/version="1.1.0"/version="1.2.0"/' source/src/main/resources/META-INF/mods.toml
+          grep -q "Fluid.NONE" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
+          grep -q "isThreatClosingOnMaid" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "ENDERBLASTER_TWOHAND_SHOOT_4" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
+          grep -q "version = '1.2.0'" source/build.gradle
 
       - name: Build and reobfuscate with ForgeGradle
         run: gradle --project-dir source build --no-daemon --stacktrace
@@ -49,7 +55,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          jar_path="source/build/libs/ef_tlm_wom_compat-1.1.0.jar"
+          jar_path="source/build/libs/ef_tlm_wom_compat-1.2.0.jar"
           test -s "$jar_path"
           jar tf "$jar_path" | grep -F 'com/fyde/eftlmwomcompat/EnderBlastMaidSkill.class'
           jar tf "$jar_path" | grep -F 'com/fyde/eftlmwomcompat/EnderBlastSkillBookItem.class'
@@ -60,7 +66,7 @@ jobs:
       - name: Upload installable compatibility JAR
         uses: actions/upload-artifact@v4
         with:
-          name: enderblast-maid-compat-1.1.0
+          name: enderblast-maid-compat-1.2.0
           path: source/build/libs/ef_tlm_wom_compat-1.1.0.jar
           if-no-files-found: error
           retention-days: 30
