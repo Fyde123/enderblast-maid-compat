@@ -55,7 +55,7 @@ jobs:
           jar tf "$jar_path" | grep -F 'com/fyde/eftlmwomcompat/EnderBlastSkillBookItem.class'
           jar tf "$jar_path" | grep -F 'META-INF/mods.toml'
           jar tf "$jar_path" | grep -F 'assets/ef_tlm_wom_compat/textures/gui/skill/ender_blast.png'
-          jar tf "$jar_path" | grep -F 'data/ef_tlm_wom_compat/recipes/ender_blast_skill_book.json'
+          jar tf "$jar_path" | grep -F 'data/ef_tlm_wom_compat/recipes/altar/ender_blast_skill_book.json'
 
       - name: Upload installable compatibility JAR
         uses: actions/upload-artifact@v4
