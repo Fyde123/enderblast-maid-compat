@@ -115,12 +115,13 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         double distance = Math.sqrt(distanceSqr);
         boolean clearShot = hasClearBlockLine(maid, target);
         boolean inWater = maid.isInWaterOrBubble();
+        boolean twoHand = patch.getHoldingItemStyle() == CapabilityItem.Styles.TWO_HAND;
 
         // Only dodge when a nearby hostile is actively approaching the maid.
         // This avoids random evasions and the previous restless side-to-side loop.
         if (distance <= 5.8D && state.dodgeCooldown <= 0
                 && isThreatClosingOnMaid(maid, target)) {
-            performPreciseDodge(maid, patch, state);
+            performPreciseDodge(maid, patch, state, twoHand);
             return;
         }
 
@@ -148,7 +149,6 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
             return;
         }
 
-        boolean twoHand = patch.getHoldingItemStyle() == CapabilityItem.Styles.TWO_HAND;
         if (twoHand) {
             runTwoHandTactics(maid, patch, target, state, distance);
         } else {
@@ -305,7 +305,7 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
 
     /** Short, controlled lateral burst instead of a repeated parkour jump. */
     private static void performPreciseDodge(EntityMaid maid, MaidPatch<?> patch,
-                                            CombatState state) {
+                                            CombatState state, boolean twoHand) {
         LivingEntity threat = patch.getTarget();
         Vec3 away = threat == null ? new Vec3(1.0D, 0.0D, 0.0D)
                 : maid.position().subtract(threat.position());
@@ -330,9 +330,15 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         state.navigationCooldown = 0;
         state.dodgeCooldown = 24;
 
-        play(patch, state.dodgeRight
-                ? AnimsEnderblaster.ENDERBLASTER_TWOHAND_EVADE_RIGHT
-                : AnimsEnderblaster.ENDERBLASTER_TWOHAND_EVADE_LEFT);
+        if (twoHand) {
+            play(patch, state.dodgeRight
+                    ? AnimsEnderblaster.ENDERBLASTER_TWOHAND_EVADE_RIGHT
+                    : AnimsEnderblaster.ENDERBLASTER_TWOHAND_EVADE_LEFT);
+        } else {
+            // One-Hand has no dedicated evade-shot pair; use its native dash move
+            // while keeping the same controlled lateral displacement.
+            play(patch, AnimsEnderblaster.ENDERBLASTER_ONEHAND_DASH);
+        }
     }
 
     private static void runTwoHandTactics(EntityMaid maid, MaidPatch<?> patch,
