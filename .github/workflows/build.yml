@@ -83,6 +83,10 @@ jobs:
           grep -q "EXTRA_ANIMATION_BLEND" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "hasSafeDodgeSpace" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "threatDamage >= 7.0D ? 24" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
+          grep -q "isEpicFightAttackWindup" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
+          grep -q "EpicFightCapabilities.getEntityPatch" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
+          grep -q "findFor(AttackAnimation.class)" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
+          grep -q "phase.antic - 0.08F" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "version = '1.8.0'" source/build.gradle
 
       - name: Build and reobfuscate with ForgeGradle
