@@ -799,12 +799,14 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         state.stuckTicks = 0;
         state.strafeTicks = 0;
         state.emergencyJumpCooldown = 64;
-        state.emergencySecondJumpTicks = 3;
-        state.emergencyThirdJumpTicks = 6;
+        // Keep the total vertical arc below the usual fall-damage threshold.
+        // The three impulses are close together and intentionally modest.
+        state.emergencySecondJumpTicks = 2;
+        state.emergencyThirdJumpTicks = 4;
 
         maid.setDeltaMovement(
                 current.x * 0.20D + horizontalBurst.x,
-                Math.max(current.y, inWater ? 0.46D : 0.52D),
+                Math.max(current.y, inWater ? 0.40D : 0.44D),
                 current.z * 0.20D + horizontalBurst.z
         );
         maid.getLookControl().setLookAt(target, 30.0F, 30.0F);
@@ -819,7 +821,7 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         if (distance <= 6.0D) {
             play(patch, twoHand
                     ? AnimsEnderblaster.ENDERBLASTER_TWOHAND_TOMAHAWK
-                    : AnimsEnderblaster.ENDERBLASTER_ONEHAND_JUMPKICK);
+                    : AnimsEnderblaster.ENDERBLASTER_ONEHAND_DASH);
         } else {
             play(patch, twoHand
                     ? AnimsEnderblaster.ENDERBLASTER_TWOHAND_AIRSHOOT
@@ -886,7 +888,7 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         maid.getNavigation().stop();
         maid.setDeltaMovement(
                 current.x * 0.12D + towardTarget.x * forwardLaunch,
-                Math.max(0.48D, current.y),
+                Math.max(0.44D, current.y),
                 current.z * 0.12D + towardTarget.z * forwardLaunch
         );
 
@@ -894,7 +896,7 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         state.navigationCooldown = 0;
         state.strafeTicks = 0;
         state.tallTargetJumpCooldown = 100;
-        state.tallTargetSecondJumpTicks = 3;
+        state.tallTargetSecondJumpTicks = 2;
         state.dodgeRight = maid.getRandom().nextBoolean();
         maid.getLookControl().setLookAt(target, 30.0F, 30.0F);
         return true;
@@ -908,7 +910,7 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
             Vec3 velocity = maid.getDeltaMovement();
             maid.setDeltaMovement(
                     velocity.x,
-                    Math.max(0.0D, velocity.y) + 0.28D,
+                    Math.max(0.0D, velocity.y) + 0.14D,
                     velocity.z
             );
         }
@@ -920,14 +922,14 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
             state.emergencySecondJumpTicks--;
             if (state.emergencySecondJumpTicks == 0) {
                 Vec3 velocity = maid.getDeltaMovement();
-                maid.setDeltaMovement(velocity.x, Math.max(0.0D, velocity.y) + 0.30D, velocity.z);
+                maid.setDeltaMovement(velocity.x, Math.max(0.0D, velocity.y) + 0.16D, velocity.z);
             }
         }
         if (state.emergencyThirdJumpTicks > 0) {
             state.emergencyThirdJumpTicks--;
             if (state.emergencyThirdJumpTicks == 0) {
                 Vec3 velocity = maid.getDeltaMovement();
-                maid.setDeltaMovement(velocity.x, Math.max(0.0D, velocity.y) + 0.24D, velocity.z);
+                maid.setDeltaMovement(velocity.x, Math.max(0.0D, velocity.y) + 0.10D, velocity.z);
             }
         }
     }
@@ -1124,12 +1126,11 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         // the grounded combo chain; evade only when a hostile is actually closing.
         if (distance <= CLOSE_COMBAT_RANGE) {
             AnimationAccessor<? extends StaticAnimation> combo =
-                    switch (state.twoHandComboIndex++ % 6) {
+                    switch (state.twoHandComboIndex++ % 5) {
                         case 0 -> AnimsEnderblaster.ENDERBLASTER_TWOHAND_AUTO_1;
                         case 1 -> AnimsEnderblaster.ENDERBLASTER_TWOHAND_AUTO_2;
                         case 2 -> AnimsEnderblaster.ENDERBLASTER_TWOHAND_AUTO_3;
                         case 3 -> AnimsEnderblaster.ENDERBLASTER_TWOHAND_AUTO_4;
-                        case 4 -> AnimsEnderblaster.ENDERBLASTER_TWOHAND_TISHNAW;
                         default -> AnimsEnderblaster.ENDERBLASTER_TWOHAND_TOMAHAWK;
                     };
             play(patch, combo);
@@ -1166,13 +1167,12 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
                                           double distance) {
         if (distance <= 4.0D) {
             AnimationAccessor<? extends StaticAnimation> combo =
-                    switch (state.oneHandComboIndex++ % 6) {
+                    switch (state.oneHandComboIndex++ % 5) {
                         case 0 -> AnimsEnderblaster.ENDERBLASTER_ONEHAND_AUTO_1;
                         case 1 -> AnimsEnderblaster.ENDERBLASTER_ONEHAND_AUTO_2;
                         case 2 -> AnimsEnderblaster.ENDERBLASTER_ONEHAND_AUTO_3;
                         case 3 -> AnimsEnderblaster.ENDERBLASTER_ONEHAND_AUTO_4;
-                        case 4 -> AnimsEnderblaster.ENDERBLASTER_ONEHAND_DASH;
-                        default -> AnimsEnderblaster.ENDERBLASTER_ONEHAND_JUMPKICK;
+                        default -> AnimsEnderblaster.ENDERBLASTER_ONEHAND_DASH;
                     };
             play(patch, combo);
             return;
