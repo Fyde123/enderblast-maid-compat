@@ -29,7 +29,7 @@ jobs:
         with:
           gradle-version: '8.8'
 
-      - name: Reconstruct and verify source archive, then overlay stability rollback and safer combat AI 1.9.0
+      - name: Reconstruct and verify source archive, then overlay stability rollback, safer combat AI, and WOM tag guard 1.9.1
         shell: bash
         run: |
           set -euo pipefail
@@ -41,8 +41,10 @@ jobs:
           test -f source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           test -f tuned-source/EnderBlastMaidSkill.java
           cp tuned-source/EnderBlastMaidSkill.java source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
-          sed -i "s/version = '1.1.0'/version = '1.9.0'/" source/build.gradle
-          sed -i 's/version="1.1.0"/version="1.9.0"/' source/src/main/resources/META-INF/mods.toml
+          test -f tuned-source/AntiStunTagSanitizer.java
+          cp tuned-source/AntiStunTagSanitizer.java source/src/main/java/com/fyde/eftlmwomcompat/AntiStunTagSanitizer.java
+          sed -i "s/version = '1.1.0'/version = '1.9.1'/" source/build.gradle
+          sed -i 's/version="1.1.0"/version="1.9.1"/' source/src/main/resources/META-INF/mods.toml
           grep -q "Fluid.NONE" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "suppressOwnerFollow" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "COMBAT_OWNER_FOLLOW_RADIUS" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
@@ -85,7 +87,7 @@ jobs:
           grep -q "attacker.isAggressive()" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "ATTACK_CHAIN_END_MARGIN" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "hasSafeDodgeSpace" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
-          grep -q "version = '1.9.0'" source/build.gradle
+          grep -q "version = '1.9.1'" source/build.gradle
 
       - name: Build and reobfuscate with ForgeGradle
         run: gradle --project-dir source build --no-daemon --stacktrace
@@ -94,9 +96,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          jar_path="source/build/libs/ef_tlm_wom_compat-1.9.0.jar"
+          jar_path="source/build/libs/ef_tlm_wom_compat-1.9.1.jar"
           test -s "$jar_path"
           jar tf "$jar_path" | grep -F 'com/fyde/eftlmwomcompat/EnderBlastMaidSkill.class'
+          jar tf "$jar_path" | grep -F 'com/fyde/eftlmwomcompat/AntiStunTagSanitizer.class'
           jar tf "$jar_path" | grep -F 'com/fyde/eftlmwomcompat/EnderBlastSkillBookItem.class'
           jar tf "$jar_path" | grep -F 'META-INF/mods.toml'
           jar tf "$jar_path" | grep -F 'assets/ef_tlm_wom_compat/textures/gui/skill/ender_blast.png'
@@ -105,7 +108,7 @@ jobs:
       - name: Upload installable compatibility JAR
         uses: actions/upload-artifact@v4
         with:
-          name: enderblast-maid-compat-1.9.0
-          path: source/build/libs/ef_tlm_wom_compat-1.9.0.jar
+          name: enderblast-maid-compat-1.9.1
+          path: source/build/libs/ef_tlm_wom_compat-1.9.1.jar
           if-no-files-found: error
           retention-days: 30
