@@ -5,7 +5,7 @@ Version **1.4.0 Combat Continuity AI** targets Minecraft 1.20.1 Forge 47.4.4, Ep
 ## 1.4.0 combat fixes
 
 - Suppresses TLM's independent follow-owner walk/teleport while the maid has an active combat target. The original restriction center/radius is restored when combat ends or the skill is disabled. The emergency owner teleport threshold during combat is moved to approximately 1,026 blocks.
-- Locks the current live target until it dies, is removed, becomes allied, or leaves the 64-block combat leash. A nearby next hostile is scanned almost immediately after a kill.
+- Locks the current live target until it dies, is removed, or becomes allied, even if it moves beyond the initial 64-block detection radius. A nearby next hostile is scanned almost immediately after a kill.
 - Chains the next WOM attack after the final attack-contact window, skipping the long non-damaging recovery tail. This preserves the real hit frames rather than cutting off an attack before it can connect.
 - Removes the artificial reload trigger after eight shots, which had inserted an unnecessary pause into the autonomous sequence. WOM's native attack and projectile animations remain responsible for their own damage behavior.
 - Detects incoming threats from all nearby hostile mobs targeting the maid. The dodge considers attack-swing progress, facing direction, and approach velocity, so it can react when a mob stops moving during its wind-up.
