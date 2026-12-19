@@ -29,7 +29,7 @@ jobs:
         with:
           gradle-version: '8.8'
 
-      - name: Reconstruct and verify source archive, then overlay target-aware obstacle and mobility AI 1.6.0
+      - name: Reconstruct and verify source archive, then overlay wall-aware melee, safe teleport and fall protection AI 1.7.0
         shell: bash
         run: |
           set -euo pipefail
@@ -41,8 +41,8 @@ jobs:
           test -f source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           test -f tuned-source/EnderBlastMaidSkill.java
           cp tuned-source/EnderBlastMaidSkill.java source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
-          sed -i "s/version = '1.1.0'/version = '1.6.0'/" source/build.gradle
-          sed -i 's/version="1.1.0"/version="1.6.0"/' source/src/main/resources/META-INF/mods.toml
+          sed -i "s/version = '1.1.0'/version = '1.7.0'/" source/build.gradle
+          sed -i 's/version="1.1.0"/version="1.7.0"/' source/src/main/resources/META-INF/mods.toml
           grep -q "Fluid.NONE" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "suppressOwnerFollow" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "COMBAT_OWNER_FOLLOW_RADIUS" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
@@ -64,7 +64,15 @@ jobs:
           grep -q "hasClearRayToTarget" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "if (!clearShot) return;" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
           grep -q "setGoingToBreath(false)" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
-          grep -q "version = '1.6.0'" source/build.gradle
+          grep -q "hasClearMeleeLane" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
+          grep -q "meleeRayCoverage" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
+          grep -q "findSafeTeleportPosition" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
+          grep -q "TARGET_CATCHUP_TELEPORT_DISTANCE" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
+          grep -q "hasSafeJumpPath" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
+          grep -q "isHazardousBlock" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
+          grep -q "Blocks.MAGMA_BLOCK" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
+          grep -q "state.tallTargetJumpCooldown = 100" source/src/main/java/com/fyde/eftlmwomcompat/EnderBlastMaidSkill.java
+          grep -q "version = '1.7.0'" source/build.gradle
 
       - name: Build and reobfuscate with ForgeGradle
         run: gradle --project-dir source build --no-daemon --stacktrace
@@ -73,7 +81,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          jar_path="source/build/libs/ef_tlm_wom_compat-1.6.0.jar"
+          jar_path="source/build/libs/ef_tlm_wom_compat-1.7.0.jar"
           test -s "$jar_path"
           jar tf "$jar_path" | grep -F 'com/fyde/eftlmwomcompat/EnderBlastMaidSkill.class'
           jar tf "$jar_path" | grep -F 'com/fyde/eftlmwomcompat/EnderBlastSkillBookItem.class'
@@ -84,7 +92,7 @@ jobs:
       - name: Upload installable compatibility JAR
         uses: actions/upload-artifact@v4
         with:
-          name: enderblast-maid-compat-1.6.0
-          path: source/build/libs/ef_tlm_wom_compat-1.6.0.jar
+          name: enderblast-maid-compat-1.7.0
+          path: source/build/libs/ef_tlm_wom_compat-1.7.0.jar
           if-no-files-found: error
           retention-days: 30
