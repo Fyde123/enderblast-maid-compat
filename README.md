@@ -4,13 +4,16 @@ Version **1.7.0 Wall-Aware Melee, Safe Catch-Up and Fall Protection AI** targets
 
 ## 1.7.0 melee obstruction, catch-up and fall protection
 
-- Close-range melee combos require multi-height block-ray coverage across the target hitbox. When blocks obstruct most of the attack corridor, the maid will not start or chain a close-combat attack.
+- Close-range melee combos require multi-height block-ray coverage across the target hitbox. If blocks obstruct most of the attack corridor, the maid does not start or chain a close-range attack.
+- Emergency climb movement also refuses to start its close-range attack when that melee corridor is blocked.
 - The controller searches reachable melee approach angles around the target to get around one- or two-block cover.
-- When the target is more than 30 blocks away, the maid attempts a catch-up teleport to a safe position 2.8–6 blocks from the target. It never selects the target's occupied position.
+- When the target is more than 30 blocks away, the maid attempts a catch-up teleport to a verified safe position 2.8–6 blocks from the target. It never selects the target's occupied position.
 - Catch-up placement requires a sturdy support block, clear maid-sized headroom, no fluid at the feet/head, and no nearby hazards such as lava, fire, cactus, magma, berry bushes, wither roses, powder snow, or campfires.
-- A remembered combat target can remain locked up to 256 blocks so the catch-up logic has time to act even when the maid was displaced far away.
-- Emergency triple-jump recovery requires the maid to be grounded, sufficient headroom, and a safe landing surface ahead. It will not jump if the candidate landing path has no safe ground or would require dropping more than one block.
-- Tall-target aerial attacks also require a clear multi-height melee corridor and a safe landing route. Their cooldown is longer to reduce repeated high jumps and fall damage.
+- A remembered combat target can remain locked up to 256 blocks so catch-up has time to act even when the maid was displaced far away.
+- Emergency triple-jump recovery requires the maid to be grounded, sufficient headroom, and a safe landing surface ahead. It will not launch if the tested landing route has no safe ground or requires dropping more than one block.
+- The three emergency vertical impulses are reduced and tightly timed to keep the jump arc below the usual fall-damage threshold.
+- Tall-target aerial attacks also require a clear multi-height melee corridor and a safe landing route. Their second jump impulse is reduced and the cooldown is longer.
+- Routine close-combat combos no longer select Tishnaw or Jumpkick. Those aerial moves are reserved for the dedicated tall-target attack, with safety checks.
 
 ## 1.6.0 obstruction and target-leash improvements
 
@@ -18,14 +21,13 @@ Version **1.7.0 Wall-Aware Melee, Safe Catch-Up and Fall Protection AI** targets
 - Uses safe intermediate approach positions when no firing angle is immediately reachable. It no longer uses the target's exact block position as a fallback.
 - After combat, the maid walks back to the owner while owner-follow teleport is suppressed. The original follow restriction is restored only after she is close enough.
 - During combat, the controller clears TLM's special going-to-breathe teleport flag while preserving the existing air-seeking navigation target.
-- Newly acquired targets remain limited to 64 blocks; remembered targets have a longer leash while catch-up is attempted.
 
 ## 1.5.0 tall-target aerial attacks
 
 - Detects tall targets by comparing the mob's hitbox height with the maid's height.
 - Two-Hand uses **Ender Blaster Two-Hand Tishnaw**.
 - One-Hand uses its native **One-Hand Jumpkick**.
-- The aerial attack retains its forward movement impulse and second jump assist, with added safety gates in 1.7.0.
+- The aerial attack keeps the WOM animation and a limited forward/vertical movement assist, subject to the 1.7.0 safety checks.
 
 ## 1.4.0 combat continuity fixes retained
 
@@ -39,9 +41,9 @@ Version **1.7.0 Wall-Aware Melee, Safe Catch-Up and Fall Protection AI** targets
 - Detection radius for newly acquired targets: 64 blocks.
 - Firing range: up to 48 blocks.
 - Preferred range: around 22 blocks.
-- Two-Hand uses Shoot 1–4, directional/layed shots, Pistolero, and Auto 1–4/Tishnaw/Tomahawk.
+- Two-Hand uses Shoot 1–4, directional/layed shots, Pistolero, and Auto 1–4/Tomahawk.
 - Two-Hand requires an Ender Blaster in both the maid's main hand and offhand.
-- One-Hand retains shooting, dash, air-shot, jumpkick, and close-combat moves.
+- One-Hand retains shooting, dash, air-shot, and close-combat moves.
 
 ## Skill book
 
