@@ -56,6 +56,9 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
     // teleport starts at roughly restrictRadius + 2 blocks.
     private static final int COMBAT_OWNER_FOLLOW_RADIUS = 1024;
     private static final double INCOMING_THREAT_RANGE = 5.6D;
+    private static final double MAX_TARGET_LEASH_DISTANCE = 80.0D;
+    private static final double MAX_OWNER_COMBAT_DISTANCE = 96.0D;
+    private static final double OWNER_RETURN_DISTANCE_FLOOR = 3.0D;
     private static final double TALL_TARGET_MIN_HEIGHT = 1.95D;
     private static final double TALL_TARGET_MIN_RANGE = 2.0D;
     private static final double TALL_TARGET_MAX_RANGE = 11.5D;
@@ -70,6 +73,7 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         private int dodgeCooldown;
         private int emergencyJumpCooldown;
         private int emergencySecondJumpTicks;
+        private int emergencyThirdJumpTicks;
         private int tallTargetJumpCooldown;
         private int tallTargetSecondJumpTicks;
         private int stuckTicks;
@@ -112,8 +116,16 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         ItemStack mainHand = maid.getMainHandItem();
         if (!patch.isFightMode() || patch.getWeaponInnateSkill() != this
                 || mainHand.isEmpty() || mainHand.getItem() != WOMItems.ENDER_BLASTER.get()) {
-            CombatState oldState = STATES.remove(maid);
-            restoreOwnerFollow(maid, oldState);
+            CombatState oldState = STATES.get(maid);
+            if (oldState != null && oldState.ownerFollowSuppressed) {
+                tickCooldowns(oldState);
+                if (returnToOwner(maid, oldState)) return;
+                STATES.remove(maid);
+                restoreOwnerFollow(maid, oldState);
+            } else {
+                STATES.remove(maid);
+                restoreOwnerFollow(maid, oldState);
+            }
             return;
         }
 
@@ -122,12 +134,13 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
 
         LivingEntity target = resolveTarget(maid, patch, state);
         if (target == null) {
-            restoreOwnerFollow(maid, state);
             if (state.hadCombatTarget) {
                 maid.getNavigation().stop();
                 state.navigationGoal = null;
                 state.hadCombatTarget = false;
             }
+            if (returnToOwner(maid, state)) return;
+            restoreOwnerFollow(maid, state);
             return;
         }
         state.hadCombatTarget = true;
@@ -161,9 +174,10 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         boolean needsReposition = !clearShot || distance > ATTACK_RANGE;
         if (updateStuckTracker(maid, state, needsReposition)) {
             boolean trappedInWater = inWater && state.stuckTicks >= 7;
-            boolean pinnedByBlock = maid.horizontalCollision && state.stuckTicks >= 3;
-            boolean pathStalled = state.stuckTicks >= 15;
+            boolean pinnedByBlock = maid.horizontalCollision && state.stuckTicks >= 2;
+            boolean pathStalled = state.stuckTicks >= 8;
             if (state.emergencyJumpCooldown <= 0
+                    && hasClimbHeadroom(maid)
                     && (trappedInWater || pinnedByBlock || pathStalled)) {
                 performEmergencyDoubleJump(maid, patch, target, state, twoHand, distance, inWater);
             }
@@ -229,9 +243,23 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         if (state.tallTargetJumpCooldown > 0) state.tallTargetJumpCooldown--;
     }
 
+    private static boolean isTargetWithinCombatLeash(EntityMaid maid, LivingEntity target) {
+        return target != null && target.isAlive() && !target.isRemoved()
+                && maid.distanceToSqr(target) <= MAX_TARGET_LEASH_DISTANCE * MAX_TARGET_LEASH_DISTANCE;
+    }
+
     private static LivingEntity resolveTarget(EntityMaid maid, MaidPatch<?> patch, CombatState state) {
+        LivingEntity owner = maid.getOwner();
+        if (owner != null && owner.level() == maid.level()
+                && maid.distanceToSqr(owner) > MAX_OWNER_COMBAT_DISTANCE * MAX_OWNER_COMBAT_DISTANCE) {
+            maid.setTarget(null);
+            state.lastTarget = null;
+            state.targetScanCooldown = 10;
+            return null;
+        }
+
         LivingEntity current = patch.getTarget();
-        if (current != null && (!current.isAlive() || current.isRemoved()
+        if (current != null && (!isTargetWithinCombatLeash(maid, current)
                 || current == maid || maid.isAlliedTo(current))) {
             maid.setTarget(null);
             current = null;
@@ -244,8 +272,7 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         // removed, allied, or genuinely outside the combat leash.
         if (current == null && state.lastTarget != null) {
             LivingEntity remembered = state.lastTarget;
-            if (remembered.isAlive() && !remembered.isRemoved()
-                    && !maid.isAlliedTo(remembered)) {
+            if (isTargetWithinCombatLeash(maid, remembered) && !maid.isAlliedTo(remembered)) {
                 maid.setTarget(remembered);
                 current = remembered;
             } else {
@@ -310,6 +337,14 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         }
 
         LivingEntity owner = maid.getOwner();
+        // TLM has a separate emergency teleport when it marks a maid as going
+        // to breathe. Preserve its existing air-seeking WALK_TARGET, but clear
+        // the teleport flag during combat so owner-follow cannot pull the maid
+        // away from the active fight.
+        if (owner != null && !owner.isUnderWater()
+                && maid.getSwimManager().isGoingToBreath()) {
+            maid.getSwimManager().setGoingToBreath(false);
+        }
         if (owner != null) {
             maid.getBrain().getMemory(MemoryModuleType.WALK_TARGET).ifPresent(walkTarget -> {
                 if (walkTarget.getTarget() instanceof EntityTracker tracker
@@ -333,10 +368,46 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         state.originalRestrictRadius = 0.0F;
     }
 
+    /** Walk home after combat; only restore the normal follow radius when close enough. */
+    private static boolean returnToOwner(EntityMaid maid, CombatState state) {
+        if (state == null || !state.ownerFollowSuppressed) return false;
+        LivingEntity owner = maid.getOwner();
+        if (owner == null || owner.level() != maid.level()) {
+            restoreOwnerFollow(maid, state);
+            return false;
+        }
+
+        double safeDistance = Math.max(
+                OWNER_RETURN_DISTANCE_FLOOR,
+                state.originalRestrictRadius + 1.0D
+        );
+        if (maid.distanceToSqr(owner) <= safeDistance * safeDistance) {
+            maid.getNavigation().stop();
+            state.navigationGoal = null;
+            state.navigationCooldown = 0;
+            restoreOwnerFollow(maid, state);
+            return false;
+        }
+
+        suppressOwnerFollow(maid, state);
+        navigateTo(maid, owner.position(), state, NAVIGATION_SPEED, 12);
+        return true;
+    }
+
     private static boolean hasClearBlockLine(EntityMaid maid, LivingEntity target) {
+        return hasClearRayToTarget(maid, maid.getEyePosition(), target);
+    }
+
+    /** Require a clear block-only ray to both the target's body and eye line. */
+    private static boolean hasClearRayToTarget(EntityMaid maid, Vec3 from, LivingEntity target) {
+        Vec3 body = target.getBoundingBox().getCenter();
+        Vec3 eyes = target.getEyePosition();
+        return isClearBlockRay(maid, from, body) && isClearBlockRay(maid, from, eyes);
+    }
+
+    private static boolean isClearBlockRay(EntityMaid maid, Vec3 from, Vec3 to) {
         ClipContext context = new ClipContext(
-                maid.getEyePosition(),
-                target.getEyePosition(),
+                from, to,
                 ClipContext.Block.COLLIDER,
                 ClipContext.Fluid.NONE,
                 maid
@@ -350,54 +421,93 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
 
         Vec3 goal = findReachableFiringAngle(maid, target, inWater);
         if (goal == null) {
-            // Fallback to TLM's current navigation. In water, its
-            // MaidNavigationManager selects the amphibious navigator.
-            goal = target.position();
+            // Move around the obstruction without pathing into the mob's own
+            // block space. Never use the target's exact position as a fallback.
+            goal = findReachableApproachPoint(maid, target);
         }
-        navigateTo(maid, goal, state, inWater ? 1.05D : NAVIGATION_SPEED, 14);
+        if (goal == null) {
+            if (maid.getNavigation().isDone()) {
+                state.navigationGoal = null;
+                state.navigationCooldown = 6;
+            }
+            return;
+        }
+        navigateTo(maid, goal, state, inWater ? 1.05D : NAVIGATION_SPEED, 12);
     }
 
     /**
-     * Sample a modest ring around the target and pick the nearest reachable
-     * position with an unobstructed block-only ray to the target.
+     * Search around the target at ground level and several elevated levels.
+     * The wider angular sampling helps find a lane around trunks and canopies;
+     * elevated candidates let TLM's pathfinder select a route onto nearby ledges.
      */
     private static Vec3 findReachableFiringAngle(EntityMaid maid, LivingEntity target,
                                                  boolean inWater) {
         double[] radii = inWater
-                ? new double[]{8.0D, 12.0D, 16.0D, 20.0D}
-                : new double[]{10.0D, 15.0D, 20.0D, 24.0D};
-        Vec3 targetEye = target.getEyePosition();
+                ? new double[]{7.0D, 11.0D, 15.0D, 20.0D, 25.0D}
+                : new double[]{8.0D, 12.0D, 16.0D, 21.0D, 26.0D};
+        double[] heightOffsets = new double[]{0.0D, 2.0D, 4.0D, 6.0D};
+        Vec3 best = null;
+        double bestScore = Double.MAX_VALUE;
+
+        for (double radius : radii) {
+            for (int step = 0; step < 12; step++) {
+                double angle = (Math.PI * 2.0D * step) / 12.0D;
+                double x = target.getX() + Math.cos(angle) * radius;
+                double z = target.getZ() + Math.sin(angle) * radius;
+                for (double heightOffset : heightOffsets) {
+                    double y = target.getY() + heightOffset;
+                    Vec3 candidateEye = new Vec3(
+                            x, y + Math.max(1.1D, maid.getBbHeight() * 0.78D), z
+                    );
+                    if (!hasClearRayToTarget(maid, candidateEye, target)) continue;
+
+                    BlockPos feet = BlockPos.containing(x, y, z);
+                    if (!maid.canPathReach(feet)) continue;
+                    AABB candidateBox = maid.getBoundingBox().move(
+                            x - maid.getX(), y - maid.getY(), z - maid.getZ()
+                    );
+                    if (!maid.level().noCollision(maid, candidateBox)) continue;
+
+                    double score = maid.distanceToSqr(x, y, z) + heightOffset * 1.5D;
+                    if (score < bestScore) {
+                        bestScore = score;
+                        best = new Vec3(x, y, z);
+                    }
+                }
+            }
+        }
+        return best;
+    }
+
+    /** A safe intermediate point near the target when no firing lane exists yet. */
+    private static Vec3 findReachableApproachPoint(EntityMaid maid, LivingEntity target) {
+        double[] radii = new double[]{4.0D, 6.0D, 9.0D, 12.0D, 16.0D};
+        double[] heightOffsets = new double[]{0.0D, 1.0D, 2.0D};
         Vec3 best = null;
         double bestDistance = Double.MAX_VALUE;
 
         for (double radius : radii) {
-            for (int step = 0; step < 8; step++) {
-                double angle = (Math.PI * 2.0D * step) / 8.0D;
+            for (int step = 0; step < 12; step++) {
+                double angle = (Math.PI * 2.0D * step) / 12.0D;
                 double x = target.getX() + Math.cos(angle) * radius;
                 double z = target.getZ() + Math.sin(angle) * radius;
-                double y = target.getY();
-                BlockPos feet = BlockPos.containing(x, y, z);
-
-                if (!maid.canPathReach(feet)) continue;
-
-                Vec3 candidateEye = new Vec3(x, y + Math.max(1.1D, maid.getBbHeight() * 0.78D), z);
-                ClipContext ray = new ClipContext(
-                        candidateEye, targetEye,
-                        ClipContext.Block.COLLIDER,
-                        ClipContext.Fluid.NONE,
-                        maid
-                );
-                if (maid.level().clip(ray).getType() != HitResult.Type.MISS) continue;
-
-                double score = maid.distanceToSqr(x, y, z);
-                if (score < bestDistance) {
-                    bestDistance = score;
-                    best = new Vec3(x, y, z);
+                for (double heightOffset : heightOffsets) {
+                    double y = target.getY() + heightOffset;
+                    BlockPos feet = BlockPos.containing(x, y, z);
+                    if (!maid.canPathReach(feet)) continue;
+                    AABB candidateBox = maid.getBoundingBox().move(
+                            x - maid.getX(), y - maid.getY(), z - maid.getZ()
+                    );
+                    if (!maid.level().noCollision(maid, candidateBox)) continue;
+                    double score = maid.distanceToSqr(x, y, z) + heightOffset * 2.0D;
+                    if (score < bestDistance) {
+                        bestDistance = score;
+                        best = new Vec3(x, y, z);
+                    }
                 }
             }
-            if (best != null) return best;
         }
-        return null;
+        return best;
     }
 
     private static void navigateTo(EntityMaid maid, Vec3 goal, CombatState state,
@@ -426,6 +536,7 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         }
 
         double dx = current.x - state.lastPosition.x;
+        double dy = current.y - state.lastPosition.y;
         double dz = current.z - state.lastPosition.z;
         double horizontalProgressSqr = dx * dx + dz * dz;
         state.lastPosition = current;
@@ -435,7 +546,7 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
             return false;
         }
 
-        if (horizontalProgressSqr < 0.0016D) {
+        if (horizontalProgressSqr < 0.0016D && Math.abs(dy) < 0.04D) {
             state.stuckTicks++;
         } else {
             state.stuckTicks = 0;
@@ -472,7 +583,7 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
             sideProbe = maid.getBoundingBox().move(lateral.scale(0.65D));
         }
 
-        double forwardStrength = distance <= 6.0D ? 0.24D : 0.08D;
+        double forwardStrength = distance <= 6.0D ? 0.26D : 0.16D;
         Vec3 horizontalBurst = lateral.scale(0.27D).add(towardTarget.scale(forwardStrength));
         Vec3 current = maid.getDeltaMovement();
 
@@ -481,8 +592,9 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         state.navigationCooldown = 0;
         state.stuckTicks = 0;
         state.strafeTicks = 0;
-        state.emergencyJumpCooldown = 80;
+        state.emergencyJumpCooldown = 64;
         state.emergencySecondJumpTicks = 3;
+        state.emergencyThirdJumpTicks = 6;
 
         maid.setDeltaMovement(
                 current.x * 0.20D + horizontalBurst.x,
@@ -592,12 +704,28 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
 
     /** Apply the second upward impulse without adding an idle or attack delay. */
     private static void advanceEmergencyDoubleJump(EntityMaid maid, CombatState state) {
-        if (state.emergencySecondJumpTicks <= 0) return;
-        state.emergencySecondJumpTicks--;
-        if (state.emergencySecondJumpTicks == 0) {
-            Vec3 velocity = maid.getDeltaMovement();
-            maid.setDeltaMovement(velocity.x, Math.max(0.0D, velocity.y) + 0.30D, velocity.z);
+        if (state.emergencySecondJumpTicks > 0) {
+            state.emergencySecondJumpTicks--;
+            if (state.emergencySecondJumpTicks == 0) {
+                Vec3 velocity = maid.getDeltaMovement();
+                maid.setDeltaMovement(velocity.x, Math.max(0.0D, velocity.y) + 0.30D, velocity.z);
+            }
         }
+        if (state.emergencyThirdJumpTicks > 0) {
+            state.emergencyThirdJumpTicks--;
+            if (state.emergencyThirdJumpTicks == 0) {
+                Vec3 velocity = maid.getDeltaMovement();
+                maid.setDeltaMovement(velocity.x, Math.max(0.0D, velocity.y) + 0.24D, velocity.z);
+            }
+        }
+    }
+
+    /** Avoid launching a multi-stage climb into a low ceiling. */
+    private static boolean hasClimbHeadroom(EntityMaid maid) {
+        AABB jumpSpace = maid.getBoundingBox()
+                .expandTowards(0.0D, 2.35D, 0.0D)
+                .inflate(0.06D, 0.0D, 0.06D);
+        return maid.level().noCollision(maid, jumpSpace);
     }
 
     /**
