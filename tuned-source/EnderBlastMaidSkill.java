@@ -58,7 +58,7 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
     // teleport starts at roughly restrictRadius + 2 blocks.
     private static final int COMBAT_OWNER_FOLLOW_RADIUS = 1024;
     private static final double INCOMING_THREAT_RANGE = 5.6D;
-    private static final double MAX_TARGET_LEASH_DISTANCE = 160.0D;
+    private static final double MAX_TARGET_LEASH_DISTANCE = 256.0D;
     private static final double TARGET_CATCHUP_TELEPORT_DISTANCE = 30.0D;
     private static final double TARGET_TELEPORT_MIN_GAP = 2.8D;
     private static final double TARGET_TELEPORT_MAX_GAP = 6.0D;
@@ -571,7 +571,7 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         if (!maid.onGround()) return false;
         int baseFeetY = maid.blockPosition().getY();
         if (findSafeLandingFeet(maid, maid.getX(), maid.getZ(), baseFeetY) == null) {
-            return maid.isInWaterOrBubble();
+            return false;
         }
         Vec3 flat = new Vec3(direction.x, 0.0D, direction.z);
         if (flat.lengthSqr() < 1.0E-4D) return true;
@@ -854,6 +854,7 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
                 && distance >= TALL_TARGET_MIN_RANGE
                 && distance <= TALL_TARGET_MAX_RANGE
                 && hasAerialHeadroom(maid)
+                && hasClearMeleeLane(maid, target)
                 && hasSafeJumpPath(maid, target.position().subtract(maid.position()));
     }
 
