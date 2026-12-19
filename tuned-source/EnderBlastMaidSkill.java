@@ -5,6 +5,7 @@ import com.github.tartaricacid.touhoulittlemaid.entity.passive.EntityMaid;
 import net.EFTLM.EF.Capability.MaidPatch;
 import net.EFTLM.EF.Skill.MaidSkillBuilder;
 import net.EFTLM.EF.Skill.WeaponInnate.WeaponInnateSkill;
+import net.minecraft.core.Direction;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.ai.behavior.EntityTracker;
@@ -12,6 +13,7 @@ import net.minecraft.world.entity.ai.memory.MemoryModuleType;
 import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
@@ -56,8 +58,10 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
     // teleport starts at roughly restrictRadius + 2 blocks.
     private static final int COMBAT_OWNER_FOLLOW_RADIUS = 1024;
     private static final double INCOMING_THREAT_RANGE = 5.6D;
-    private static final double MAX_TARGET_LEASH_DISTANCE = 80.0D;
-    private static final double MAX_OWNER_COMBAT_DISTANCE = 96.0D;
+    private static final double MAX_TARGET_LEASH_DISTANCE = 160.0D;
+    private static final double TARGET_CATCHUP_TELEPORT_DISTANCE = 30.0D;
+    private static final double TARGET_TELEPORT_MIN_GAP = 2.8D;
+    private static final double TARGET_TELEPORT_MAX_GAP = 6.0D;
     private static final double OWNER_RETURN_DISTANCE_FLOOR = 3.0D;
     private static final double TALL_TARGET_MIN_HEIGHT = 1.95D;
     private static final double TALL_TARGET_MIN_RANGE = 2.0D;
@@ -74,6 +78,7 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         private int emergencyJumpCooldown;
         private int emergencySecondJumpTicks;
         private int emergencyThirdJumpTicks;
+        private int targetCatchupTeleportCooldown;
         private int tallTargetJumpCooldown;
         private int tallTargetSecondJumpTicks;
         private int stuckTicks;
@@ -148,11 +153,33 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
 
         maid.getLookControl().setLookAt(target, 30.0F, 30.0F);
 
-        double distanceSqr = maid.distanceToSqr(target);
-        double distance = Math.sqrt(distanceSqr);
-        boolean clearShot = hasClearBlockLine(maid, target);
+        double distance = maid.distanceTo(target);
         boolean inWater = maid.isInWaterOrBubble();
         boolean twoHand = patch.getHoldingItemStyle() == CapabilityItem.Styles.TWO_HAND;
+
+        // Keep a distant combat target in range by relocating to a verified
+        // safe position near it. This is deliberately separate from TLM's
+        // owner-follow teleport and never chooses the target's occupied block.
+        if (distance > TARGET_CATCHUP_TELEPORT_DISTANCE
+                && state.targetCatchupTeleportCooldown <= 0) {
+            state.targetCatchupTeleportCooldown = 40;
+            Vec3 safeTargetSide = findSafeTeleportPosition(maid, target);
+            if (safeTargetSide != null) {
+                maid.getNavigation().stop();
+                maid.getBrain().eraseMemory(MemoryModuleType.WALK_TARGET);
+                maid.moveTo(safeTargetSide.x, safeTargetSide.y, safeTargetSide.z,
+                        maid.getYRot(), maid.getXRot());
+                maid.setDeltaMovement(Vec3.ZERO);
+                maid.setTarget(target);
+                state.navigationGoal = null;
+                state.navigationCooldown = 0;
+                state.stuckTicks = 0;
+                state.lastPosition = maid.position();
+                state.targetCatchupTeleportCooldown = 100;
+                distance = maid.distanceTo(target);
+            }
+        }
+        boolean clearShot = hasClearBlockLine(maid, target);
 
         // Continue both the emergency escape jump and the second impulse of a
         // tall-target aerial attack while WOM animations are playing.
@@ -177,6 +204,7 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
             boolean pinnedByBlock = maid.horizontalCollision && state.stuckTicks >= 2;
             boolean pathStalled = state.stuckTicks >= 8;
             if (state.emergencyJumpCooldown <= 0
+                    && maid.onGround()
                     && hasClimbHeadroom(maid)
                     && (trappedInWater || pinnedByBlock || pathStalled)) {
                 performEmergencyDoubleJump(maid, patch, target, state, twoHand, distance, inWater, clearShot);
@@ -187,6 +215,19 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         // firing angle. Fluid is ignored in the ray test, especially underwater.
         if (!clearShot) {
             moveToClearFiringAngle(maid, target, state, inWater);
+            return;
+        }
+
+        // Close-range weapon animations can sweep into a block even when an
+        // eye-level ray is barely clear. Require a broad, multi-height melee
+        // lane before any close-combat combo is allowed to start or chain.
+        if (distance <= CLOSE_COMBAT_RANGE && !hasClearMeleeLane(maid, target)) {
+            Vec3 meleeApproach = findReachableMeleeApproach(maid, target);
+            if (meleeApproach != null) {
+                navigateTo(maid, meleeApproach, state, NAVIGATION_SPEED, 8);
+            } else {
+                moveToClearFiringAngle(maid, target, state, inWater);
+            }
             return;
         }
 
@@ -240,6 +281,7 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         if (state.dashCooldown > 0) state.dashCooldown--;
         if (state.dodgeCooldown > 0) state.dodgeCooldown--;
         if (state.emergencyJumpCooldown > 0) state.emergencyJumpCooldown--;
+        if (state.targetCatchupTeleportCooldown > 0) state.targetCatchupTeleportCooldown--;
         if (state.tallTargetJumpCooldown > 0) state.tallTargetJumpCooldown--;
     }
 
@@ -250,14 +292,6 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
 
     private static LivingEntity resolveTarget(EntityMaid maid, MaidPatch<?> patch, CombatState state) {
         LivingEntity owner = maid.getOwner();
-        if (owner != null && owner.level() == maid.level()
-                && maid.distanceToSqr(owner) > MAX_OWNER_COMBAT_DISTANCE * MAX_OWNER_COMBAT_DISTANCE) {
-            maid.setTarget(null);
-            state.lastTarget = null;
-            state.targetScanCooldown = 10;
-            return null;
-        }
-
         LivingEntity current = patch.getTarget();
         if (current != null && (!isTargetWithinCombatLeash(maid, current)
                 || current == maid || maid.isAlliedTo(current))) {
@@ -396,6 +430,171 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
 
     private static boolean hasClearBlockLine(EntityMaid maid, LivingEntity target) {
         return hasClearRayToTarget(maid, maid.getEyePosition(), target);
+    }
+
+    /**
+     * Check several origins and points across the target hitbox. The maid only
+     * starts a close melee animation when most of the physical attack corridor
+     * is free of colliding blocks, including one- and two-block cover.
+     */
+    private static boolean hasClearMeleeLane(EntityMaid maid, LivingEntity target) {
+        return meleeRayCoverage(maid, target, maid.getX(), maid.getY(), maid.getZ());
+    }
+
+    private static boolean meleeRayCoverage(EntityMaid maid, LivingEntity target,
+                                            double originX, double originY, double originZ) {
+        AABB box = target.getBoundingBox().inflate(-0.015D);
+        double[] originHeights = new double[]{0.42D, 0.82D, 1.22D};
+        double[] targetHeights = new double[]{0.18D, 0.50D, 0.82D};
+        int clearRays = 0;
+        int totalRays = 0;
+
+        double targetX = clampToBox(originX, box.minX, box.maxX);
+        double targetZ = clampToBox(originZ, box.minZ, box.maxZ);
+        for (double originHeight : originHeights) {
+            Vec3 from = new Vec3(originX, originY + originHeight, originZ);
+            for (double targetHeight : targetHeights) {
+                double y = box.minY + (box.maxY - box.minY) * targetHeight;
+                Vec3 to = new Vec3(targetX, y, targetZ);
+                totalRays++;
+                if (isClearBlockRay(maid, from, to)) clearRays++;
+            }
+        }
+        return totalRays > 0 && clearRays >= 7;
+    }
+
+    private static double clampToBox(double value, double min, double max) {
+        if (max - min < 0.04D) return (min + max) * 0.5D;
+        return Math.max(min + 0.02D, Math.min(max - 0.02D, value));
+    }
+
+    /** Find a pathable position from which the maid can safely melee the mob. */
+    private static Vec3 findReachableMeleeApproach(EntityMaid maid, LivingEntity target) {
+        double[] radii = new double[]{3.5D, 4.5D, 6.0D, 8.0D, 10.0D};
+        double[] heights = new double[]{0.0D, 1.0D, 2.0D};
+        for (double radius : radii) {
+            Vec3 best = null;
+            double bestDistance = Double.MAX_VALUE;
+            for (int step = 0; step < 16; step++) {
+                double angle = Math.PI * 2.0D * step / 16.0D;
+                double x = target.getX() + Math.cos(angle) * radius;
+                double z = target.getZ() + Math.sin(angle) * radius;
+                for (double height : heights) {
+                    double y = target.getY() + height;
+                    BlockPos feet = BlockPos.containing(x, y, z);
+                    if (!maid.canPathReach(feet)) continue;
+                    AABB candidate = maid.getBoundingBox().move(
+                            x - maid.getX(), y - maid.getY(), z - maid.getZ());
+                    if (!maid.level().noCollision(maid, candidate)) continue;
+                    if (!meleeRayCoverage(maid, target, x, y, z)) continue;
+                    double score = maid.distanceToSqr(x, y, z) + height * 2.0D;
+                    if (score < bestDistance) {
+                        bestDistance = score;
+                        best = new Vec3(x, y, z);
+                    }
+                }
+            }
+            if (best != null) return best;
+        }
+        return null;
+    }
+
+    /**
+     * Find solid, non-hazardous ground with enough headroom for this maid.
+     * The allowed lower offset is only one block, so catch-up never places her
+     * on a ledge where a long fall would immediately follow.
+     */
+    private static BlockPos findSafeLandingFeet(EntityMaid maid, double x, double z,
+                                                int baseFeetY) {
+        int[] offsets = new int[]{0, 1, -1, 2, -2};
+        for (int offset : offsets) {
+            int feetY = baseFeetY + offset;
+            if (offset < -1) continue;
+            BlockPos feet = BlockPos.containing(x, feetY, z);
+            BlockPos support = feet.below();
+            if (!maid.level().getBlockState(support).isFaceSturdy(
+                    maid.level(), support, Direction.UP)) continue;
+            if (isHazardousBlock(maid, support) || isHazardousBlock(maid, feet)
+                    || isHazardousBlock(maid, feet.above())) continue;
+            if (!maid.level().getFluidState(feet).isEmpty()
+                    || !maid.level().getFluidState(feet.above()).isEmpty()) continue;
+
+            AABB landingBox = maid.getBoundingBox().move(
+                    x - maid.getX(), feetY - maid.getY(), z - maid.getZ());
+            if (!maid.level().noCollision(maid, landingBox)) continue;
+            return feet;
+        }
+        return null;
+    }
+
+    private static boolean isHazardousBlock(EntityMaid maid, BlockPos pos) {
+        var state = maid.level().getBlockState(pos);
+        return state.is(Blocks.LAVA) || state.is(Blocks.FIRE) || state.is(Blocks.SOUL_FIRE)
+                || state.is(Blocks.CACTUS) || state.is(Blocks.MAGMA_BLOCK)
+                || state.is(Blocks.SWEET_BERRY_BUSH) || state.is(Blocks.WITHER_ROSE)
+                || state.is(Blocks.POWDER_SNOW) || state.is(Blocks.CAMPFIRE)
+                || state.is(Blocks.SOUL_CAMPFIRE);
+    }
+
+    /** Search a safe ring around the target; do not teleport into its hitbox or a hazard. */
+    private static Vec3 findSafeTeleportPosition(EntityMaid maid, LivingEntity target) {
+        double[] radii = new double[]{3.0D, 4.0D, 5.0D, 6.0D};
+        Vec3 best = null;
+        double bestScore = Double.MAX_VALUE;
+        int baseY = BlockPos.containing(target.getX(), target.getY(), target.getZ()).getY();
+        for (double radius : radii) {
+            for (int step = 0; step < 24; step++) {
+                double angle = Math.PI * 2.0D * step / 24.0D;
+                double x = target.getX() + Math.cos(angle) * radius;
+                double z = target.getZ() + Math.sin(angle) * radius;
+                BlockPos feet = findSafeLandingFeet(maid, x, z, baseY);
+                if (feet == null) continue;
+                double gapSqr = target.distanceToSqr(x, feet.getY(), z);
+                if (gapSqr < TARGET_TELEPORT_MIN_GAP * TARGET_TELEPORT_MIN_GAP
+                        || gapSqr > TARGET_TELEPORT_MAX_GAP * TARGET_TELEPORT_MAX_GAP) continue;
+
+                Vec3 eye = new Vec3(x, feet.getY() + maid.getBbHeight() * 0.78D, z);
+                double score = gapSqr;
+                if (hasClearRayToTarget(maid, eye, target)) score -= 12.0D;
+                if (score < bestScore) {
+                    bestScore = score;
+                    best = new Vec3(x, feet.getY(), z);
+                }
+            }
+            if (best != null && bestScore < 0.0D) return best;
+        }
+        return best;
+    }
+
+    /** A jump is permitted only if a safe landing surface exists ahead. */
+    private static boolean hasSafeJumpPath(EntityMaid maid, Vec3 direction) {
+        if (!maid.onGround()) return false;
+        int baseFeetY = maid.blockPosition().getY();
+        if (findSafeLandingFeet(maid, maid.getX(), maid.getZ(), baseFeetY) == null) {
+            return maid.isInWaterOrBubble();
+        }
+        Vec3 flat = new Vec3(direction.x, 0.0D, direction.z);
+        if (flat.lengthSqr() < 1.0E-4D) return true;
+        flat = flat.normalize();
+        double[] landingDistances = new double[]{1.6D, 2.6D, 3.6D};
+        for (double distance : landingDistances) {
+            double x = maid.getX() + flat.x * distance;
+            double z = maid.getZ() + flat.z * distance;
+            if (findSafeLandingFeet(maid, x, z, baseFeetY) != null) return true;
+        }
+        return false;
+    }
+
+    private static Vec3 chooseSafeJumpDirection(EntityMaid maid, Vec3 towardTarget,
+                                                Vec3 preferredSide) {
+        Vec3 first = towardTarget.scale(0.16D).add(preferredSide.scale(0.27D));
+        if (hasSafeJumpPath(maid, first)) return first;
+        Vec3 second = towardTarget.scale(0.16D).subtract(preferredSide.scale(0.27D));
+        if (hasSafeJumpPath(maid, second)) return second;
+        if (hasSafeJumpPath(maid, new Vec3(0.0D, 0.0D, 0.0D))) {
+            return new Vec3(0.0D, 0.0D, 0.0D);
+        }
+        return null;
     }
 
     /** Require a clear block-only ray to both the target's body and eye line. */
@@ -585,8 +784,13 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
             sideProbe = maid.getBoundingBox().move(lateral.scale(0.65D));
         }
 
-        double forwardStrength = distance <= 6.0D ? 0.26D : 0.16D;
-        Vec3 horizontalBurst = lateral.scale(0.27D).add(towardTarget.scale(forwardStrength));
+        Vec3 safeDirection = chooseSafeJumpDirection(maid, towardTarget, lateral);
+        if (safeDirection == null) {
+            state.emergencyJumpCooldown = 24;
+            state.stuckTicks = 0;
+            return;
+        }
+        Vec3 horizontalBurst = safeDirection;
         Vec3 current = maid.getDeltaMovement();
 
         maid.getNavigation().stop();
@@ -649,7 +853,8 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
                 && isTallTarget(maid, target)
                 && distance >= TALL_TARGET_MIN_RANGE
                 && distance <= TALL_TARGET_MAX_RANGE
-                && hasAerialHeadroom(maid);
+                && hasAerialHeadroom(maid)
+                && hasSafeJumpPath(maid, target.position().subtract(maid.position()));
     }
 
     /**
@@ -687,7 +892,7 @@ public final class EnderBlastMaidSkill extends WeaponInnateSkill {
         state.navigationGoal = null;
         state.navigationCooldown = 0;
         state.strafeTicks = 0;
-        state.tallTargetJumpCooldown = 52;
+        state.tallTargetJumpCooldown = 100;
         state.tallTargetSecondJumpTicks = 3;
         state.dodgeRight = maid.getRandom().nextBoolean();
         maid.getLookControl().setLookAt(target, 30.0F, 30.0F);
