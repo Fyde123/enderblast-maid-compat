@@ -1,12 +1,6 @@
 name: Test Anonymous Wesker Pose Helper Geometry
 
 on:
-  push:
-    branches:
-      - inspect-wesker-site-js-20261224
-    paths:
-      - "tools/test_wesker_source_pose_helpers.py"
-      - "tools/wesker_source_pose_audit.py"
   workflow_dispatch:
 
 permissions:
