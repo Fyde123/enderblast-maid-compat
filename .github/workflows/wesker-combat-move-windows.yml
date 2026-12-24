@@ -1,0 +1,109 @@
+name: Targeted Player Wesker Combat Move Windows Pose Capture
+
+on:
+  push:
+    branches:
+      - inspect-wesker-site-js-20261224
+    paths:
+      - ".github/workflows/wesker-combat-move-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wesker-combat-move-windows
+  cancel-in-progress: false
+
+jobs:
+  capture:
+    name: Capture documented Wesker dodge, melee, phantom and break-free windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: Check out independent public helper
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install FFmpeg and pose dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          python -m pip install --upgrade pip
+          python -m pip install "numpy==1.26.4" "opencv-python-headless==4.10.0.84" "mediapipe==0.10.21"
+
+      - name: Verify helper syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m py_compile \
+            tools/wesker_source_pose_audit.py \
+            tools/wesker_anonymous_box_geometry.py \
+            tools/capture_wesker_combat_move_windows.py
+
+      - name: Download and verify pose and object detector models
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .training-model
+          curl --fail --location --retry 3 --retry-delay 2 \
+            "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task" \
+            -o .training-model/pose_landmarker_full.task
+          echo "5134a3aad27a58b93da0088d431f366da362b44e3ccfbe3462b3827a839011b1  .training-model/pose_landmarker_full.task" \
+            | sha256sum --check -
+          curl --fail --location --retry 3 --retry-delay 2 \
+            "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/int8/latest/efficientdet_lite0.tflite" \
+            -o .training-model/efficientdet_lite0.tflite
+          echo "0720bf247bd76e6594ea28fa9c6f7c5242be774818997dbbeffc4da460c723bb  .training-model/efficientdet_lite0.tflite" \
+            | sha256sum --check -
+
+      - name: Capture only documented Wesker move windows via HTTP range seek
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p wesker-combat-window-output
+          python tools/capture_wesker_combat_move_windows.py \
+            --pose-model .training-model/pose_landmarker_full.task \
+            --object-model .training-model/efficientdet_lite0.tflite \
+            --output-dir wesker-combat-window-output \
+            2>&1 | tee wesker-combat-window-capture.log
+
+      - name: Publish per-window pose quality summaries
+        if: always()
+        shell: bash
+        run: |
+          for summary in wesker-combat-window-output/*/summary.json; do
+            [ -f "$summary" ] || continue
+            echo "## ${summary}" >> "$GITHUB_STEP_SUMMARY"
+            cat "$summary" >> "$GITHUB_STEP_SUMMARY"
+          done
+          if [ -f wesker-combat-window-output/wesker-window-aggregate.json ]; then
+            echo "## Aggregate" >> "$GITHUB_STEP_SUMMARY"
+            cat wesker-combat-window-output/wesker-window-aggregate.json >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Preserve numeric pose tracks and summaries only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: player-wesker-combat-windows-numeric-pose
+          path: |
+            wesker-combat-window-output/**/pose_tracks.jsonl
+            wesker-combat-window-output/**/summary.json
+            wesker-combat-window-output/wesker-window-aggregate.json
+            wesker-combat-window-capture.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Remove temporary clips and local models
+        if: always()
+        shell: bash
+        run: |
+          rm -f /tmp/wesker-moves-*.mp4 /tmp/wesker-moves-*.mp4.part
+          rm -rf .training-model
