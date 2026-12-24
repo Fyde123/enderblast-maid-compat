@@ -1,0 +1,1 @@
+Free hosted-runner preflight trigger for the isolated private S08 validation bridge. No private source, code, token, build output, or test artifact is stored here.
