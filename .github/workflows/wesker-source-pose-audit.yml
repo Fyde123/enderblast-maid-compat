@@ -48,7 +48,9 @@ jobs:
 
       - name: Verify independent utility syntax
         run: |
-          python -m py_compile tools/wesker_source_pose_audit.py
+          python -m py_compile \
+            tools/wesker_source_pose_audit.py \
+            tools/wesker_anonymous_box_geometry.py
 
       - name: Download and verify Pose Landmarker Full model
         shell: bash
@@ -59,6 +61,12 @@ jobs:
             "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task" \
             -o .training-model/pose_landmarker_full.task
           echo "5134a3aad27a58b93da0088d431f366da362b44e3ccfbe3462b3827a839011b1  .training-model/pose_landmarker_full.task" \
+            | sha256sum --check -
+
+          curl --fail --location --retry 3 --retry-delay 2 \
+            "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/int8/latest/efficientdet_lite0.tflite" \
+            -o .training-model/efficientdet_lite0.tflite
+          echo "0720bf247bd76e6594ea28fa9c6f7c5242be774818997dbbeffc4da460c723bb  .training-model/efficientdet_lite0.tflite" \
             | sha256sum --check -
 
       - name: Capture dedicated melee, dash and solo Wesker references
@@ -83,6 +91,7 @@ jobs:
               --video-id "$video_id" \
               --output-dir "wesker-numeric-output/${label}" \
               --model .training-model/pose_landmarker_full.task \
+              --object-model .training-model/efficientdet_lite0.tflite \
               --video-out "/tmp/wesker-${video_id}.mp4" \
               2>&1 | tee "wesker-source-${label}.log"
             rc=${PIPESTATUS[0]}
