@@ -25,7 +25,8 @@ INSTANCES = (
 CANDIDATES = {
     "1cI-5hFX5vs": "wesker",
     "WMwswv1fF10": "wesker",
-    "S8xVILc31i4": "wesker",
+    # Generic compilation title; keep video-level visual identity gate for its Wesker segment.
+    "S8xVILc31i4": "",
     "AVCRhrd4LKE": "wesker",
     "7biZHu3cGV4": "wesker",
     "Wr1wB_6m5Gs": "wesker",
@@ -76,10 +77,10 @@ def select_format(metadata: dict[str, Any]) -> dict[str, Any]:
         if isinstance(x, dict)
         and x.get("itag") is not None
         and str(x.get("type") or "").lower().startswith("video/mp4")
-        and quality_height(x) >= 720
+        and quality_height(x) >= 480
     ]
     if not rows:
-        raise RuntimeError("no 720p-or-higher adaptive MP4 stream")
+        raise RuntimeError("no 480p-or-higher adaptive MP4 stream")
     capped = [x for x in rows if quality_height(x) <= 720]
     return max(capped or rows, key=lambda x: (quality_height(x), int(x.get("fps") or 0), int(x.get("bitrate") or 0)))
 
@@ -162,7 +163,8 @@ def main() -> int:
         print(json.dumps(result, indent=2), flush=True)
     report = {
         "schema_version": 1,
-        "purpose": "supplemental Wesker source metadata and 64-KiB range probe only",
+        "purpose": "supplemental Wesker source metadata and 64-KiB range probe only; minimum 480p MP4 accepted for a short dedicated move reference",
+        "minimum_resolution_height": 480,
         "full_videos_downloaded": False,
         "raw_frames_downloaded": False,
         "sources": records,
