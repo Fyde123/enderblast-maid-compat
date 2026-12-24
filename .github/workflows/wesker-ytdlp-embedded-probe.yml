@@ -1,0 +1,105 @@
+name: Probe Free YouTube Embedded Extraction for Wesker Sources
+
+on:
+  push:
+    branches:
+      - inspect-wesker-site-js-20261224
+    paths:
+      - ".github/workflows/wesker-ytdlp-embedded-probe.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wesker-ytdlp-embedded-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    name: Test unauthenticated web_embedded metadata and formats
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install current yt-dlp nightly without account cookies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install --upgrade --pre yt-dlp
+          yt-dlp --version
+
+      - name: Probe only public metadata and format availability
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p wesker-ytdlp-probe
+          status=0
+          for video_id in 7S4Jkuqqr3U F3fLQSVtlL0; do
+            echo "=== WEB_EMBEDDED_PROBE $video_id ==="
+            yt-dlp --ignore-config --no-warnings --no-playlist \
+              --extractor-args "youtube:player_client=web_embedded" \
+              --dump-single-json "https://www.youtube.com/watch?v=$video_id" \
+              > "wesker-ytdlp-probe/$video_id.json" \
+              2> "wesker-ytdlp-probe/$video_id.stderr"
+            rc=$?
+            echo "PROBE_EXIT $video_id $rc"
+            if [ "$rc" -ne 0 ]; then
+              cat "wesker-ytdlp-probe/$video_id.stderr"
+              status=1
+              continue
+            fi
+            python - "$video_id" "wesker-ytdlp-probe/$video_id.json" <<'PY'
+          import json, sys
+          video_id, path = sys.argv[1:]
+          obj = json.load(open(path, encoding="utf-8"))
+          formats = obj.get("formats") or []
+          mp4 = [
+              f for f in formats
+              if f.get("vcodec") not in (None, "none")
+              and f.get("ext") == "mp4"
+              and int(f.get("height") or 0) >= 480
+          ]
+          best = sorted(
+              mp4,
+              key=lambda f: (int(f.get("height") or 0), int(f.get("fps") or 0), int(f.get("tbr") or 0)),
+              reverse=True,
+          )[:6]
+          print(json.dumps({
+              "video_id": video_id,
+              "title": obj.get("title"),
+              "duration": obj.get("duration"),
+              "extractor": obj.get("extractor"),
+              "webpage_url": obj.get("webpage_url"),
+              "formats_count": len(formats),
+              "mp4_video_formats_ge_480p": [
+                  {k: f.get(k) for k in ("format_id", "ext", "height", "width", "fps", "filesize", "filesize_approx", "protocol")}
+                  for f in best
+              ],
+              "has_720p_mp4": any(int(f.get("height") or 0) >= 720 for f in mp4),
+              "cookies_used": False,
+              "media_downloaded": False
+          }, indent=2))
+          if not mp4:
+              raise SystemExit("No embeddable MP4 formats >=480p")
+          PY
+            pyrc=$?
+            if [ "$pyrc" -ne 0 ]; then status=1; fi
+          done
+          echo "WEB_EMBEDDED_PROBE_EXIT $status"
+          exit "$status"
+
+      - name: Preserve metadata-only diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wesker-ytdlp-embedded-metadata-probe
+          path: wesker-ytdlp-probe/**
+          if-no-files-found: ignore
+          retention-days: 7
