@@ -15,6 +15,7 @@ import math
 import re
 import subprocess
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -25,6 +26,11 @@ import mediapipe as mp
 import numpy as np
 
 VIDEO_ID = "h22QPSrEU2w"
+INSTANCES = (
+    "https://yt.chocolatemoo53.com",
+    "https://invidious.nerdvpn.de",
+    "https://invidious.tiekoetter.com",
+)
 SOURCE_TITLE_HINTS = {
     "h22QPSrEU2w": "",
     "LO8V2A_jOHw": "wesker",
@@ -38,17 +44,60 @@ BLOCK_SECONDS = 15
 BLOCK_FRAMES = SAMPLE_FPS * BLOCK_SECONDS
 IDENTITY_THRESHOLD = 0.55
 IDENTITY_RATE_THRESHOLD = 0.20
-CHUNK_BYTES = 8 * 1024 * 1024
-RETRIES = 3
+CHUNK_BYTES = 2 * 1024 * 1024
+RETRIES = 5
 
 
 def get_json(url: str) -> dict[str, Any]:
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=35) as response:
-        obj = json.loads(response.read(4_000_000).decode("utf-8", "replace"))
-    if not isinstance(obj, dict):
-        raise RuntimeError("Invidious returned non-object metadata")
-    return obj
+    """Retry transient Invidious rate-limit and gateway responses with bounded backoff."""
+    last_error: Exception | None = None
+    for attempt in range(1, 4):
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": UA, "Accept": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=35) as response:
+                obj = json.loads(response.read(4_000_000).decode("utf-8", "replace"))
+            if not isinstance(obj, dict):
+                raise RuntimeError("Invidious returned non-object metadata")
+            return obj
+        except urllib.error.HTTPError as exc:
+            last_error = exc
+            if exc.code not in (403, 408, 425, 429, 500, 502, 503, 504) or attempt == 3:
+                raise
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+            last_error = exc
+            if attempt == 3:
+                raise
+        delay = (3, 8, 15)[attempt - 1]
+        print(f"METADATA_RETRY {attempt}/3 after {last_error}; waiting {delay}s", flush=True)
+        time.sleep(delay)
+    raise RuntimeError("Invidious metadata retries exhausted") from last_error
+
+
+def get_metadata_with_fallback(video_id: str) -> tuple[dict[str, Any], str]:
+    """Try the previously verified public instances in order; retain strict video-ID matching."""
+    global INSTANCE
+    failures = []
+    for instance in INSTANCES:
+        INSTANCE = instance
+        url = f"{INSTANCE}/api/v1/videos/{video_id}?local=true"
+        try:
+            metadata = get_json(url)
+            if metadata.get("videoId") != video_id:
+                raise RuntimeError(
+                    f"metadata ID mismatch: expected {video_id}, got {metadata.get('videoId')!r}"
+                )
+            print(f"METADATA_INSTANCE_SELECTED {INSTANCE}", flush=True)
+            return metadata, INSTANCE
+        except Exception as exc:
+            failures.append({
+                "instance": instance,
+                "error": type(exc).__name__ + ": " + str(exc)[:400],
+            })
+            print(f"METADATA_INSTANCE_FAILED {instance}: {type(exc).__name__}: {exc}", flush=True)
+    raise RuntimeError("All verified Invidious metadata instances failed: " + json.dumps(failures))
 
 
 def quality_height(item: dict[str, Any]) -> int:
@@ -551,9 +600,8 @@ def main() -> int:
         "status": "started",
     }
     try:
-        metadata = get_json(f"{INSTANCE}/api/v1/videos/{VIDEO_ID}?local=true")
-        if metadata.get("videoId") != VIDEO_ID:
-            raise RuntimeError("Invidious metadata returned a different video ID")
+        metadata, metadata_instance = get_metadata_with_fallback(VIDEO_ID)
+        report["metadata_instance"] = metadata_instance
         title = metadata.get("title")
         required_title_hint = SOURCE_TITLE_HINTS[VIDEO_ID]
         if required_title_hint and required_title_hint not in str(title or "").lower():
