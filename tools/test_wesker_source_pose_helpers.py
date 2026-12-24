@@ -2,6 +2,7 @@
 """Unit tests for anonymous relative pose features in the public audit helper."""
 from __future__ import annotations
 
+import math
 import sys
 import unittest
 from pathlib import Path
