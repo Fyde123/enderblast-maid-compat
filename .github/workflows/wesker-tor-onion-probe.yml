@@ -127,6 +127,7 @@ jobs:
               duration="$(jq -r '.duration // 0' "tor-probe/piped-$label.json")"
               if ! printf '%s' "$title" | grep -qi 'wesker'; then
                 echo "PIPED_TITLE_REJECTED host=$api title=$title"
+                rm -f "tor-probe/piped-$label.json"
                 continue
               fi
               stream_url="$(jq -r '[.videoStreams[] | select((.mimeType // "") | startswith("video/mp4")) | select((.height // 0) >= 720)] | sort_by(.height, .bitrate) | last | .url // empty' \
@@ -142,7 +143,7 @@ jobs:
                 > "tor-probe/piped-$label-safe.json"
               rm -f "tor-probe/piped-$label.json"
               set +e
-              curl --location --fail --silent --show-error --max-time 90 \
+              curl --location --fail --silent --show-error --max-time 45 \
                 --range 0-65535 -D "tor-probe/piped-$label-headers.txt" \
                 "$stream_url" -o "tor-probe/piped-$label-sample.bin"
               range_rc=$?
@@ -159,7 +160,7 @@ jobs:
                   --argjson duration "$duration" \
                   '{status:"PASS",api_host:$host,title:.title,duration:$duration,selected_quality:$quality,range_status:$status,content_range:$content_range,video_id:"LO8V2A_jOHw"}' \
                   "tor-probe/piped-$label-safe.json" | tee "tor-probe/selected.json" > /dev/null
-                printf '{"status":"PASS","route":"piped_api","host":"%s","video_id":"%s"}\\n' \
+                printf '{"status":"PASS","route":"piped_api","host":"%s","video_id":"%s"}\n' \
                   "$api" "$video_id" > "tor-probe/report.json"
                 passed=1
                 break
@@ -169,7 +170,7 @@ jobs:
             done
           fi
           if [ "$passed" -ne 1 ]; then
-            printf '{"status":"FAIL","reason":"Invidious and Piped public routes did not return verified metadata plus a 64 KiB HTTP 206 range."}\\n' \
+            printf '{"status":"FAIL","reason":"Invidious and Piped public routes did not return verified metadata plus a 64 KiB HTTP 206 range."}\n' \
               > "tor-probe/report.json"
             exit 1
           fi
