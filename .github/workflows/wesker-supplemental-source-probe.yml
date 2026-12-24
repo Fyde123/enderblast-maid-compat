@@ -1,0 +1,40 @@
+name: Probe Supplemental Wesker Move Sources
+
+on:
+  push:
+    branches:
+      - inspect-wesker-site-js-20261224
+    paths:
+      - "tools/probe_wesker_supplemental_sources.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wesker-supplemental-source-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: ubuntu-slim
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Verify probe syntax
+        run: python -m py_compile tools/probe_wesker_supplemental_sources.py
+      - name: Probe metadata and HTTP byte ranges only
+        shell: bash
+        run: |
+          set -euo pipefail
+          python tools/probe_wesker_supplemental_sources.py
+      - name: Preserve candidate metadata report only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wesker-supplemental-source-candidate-report
+          path: wesker-candidate-probe/candidate-report.json
+          if-no-files-found: ignore
+          retention-days: 7
