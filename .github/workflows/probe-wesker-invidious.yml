@@ -1,0 +1,132 @@
+name: Probe Wesker Invidious source access (metadata and 64 KiB only)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - inspect-wesker-site-js-20261224
+    paths:
+      - ".github/workflows/probe-wesker-invidious.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check public Invidious metadata and byte-range availability
+        shell: bash
+        run: |
+          mkdir -p wesker-probe
+          python <<'PY'
+          import json, re, urllib.request, urllib.error, urllib.parse, hashlib, time
+          from urllib.parse import urlparse
+
+          VIDEO_ID = "h22QPSrEU2w"
+          INSTANCES = [
+              "https://yt.chocolatemoo53.com",
+              "https://invidious.nerdvpn.de",
+              "https://invidious.tiekoetter.com",
+          ]
+          UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130 Safari/537.36"
+
+          def get_json(url):
+              req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
+              with urllib.request.urlopen(req, timeout=25) as response:
+                  payload = json.loads(response.read(4_000_000).decode("utf-8", "replace"))
+                  return payload
+
+          def height(item):
+              for val in (item.get("resolution"), item.get("qualityLabel")):
+                  if isinstance(val, str):
+                      m = re.search(r"(\d{3,4})p", val)
+                      if m: return int(m.group(1))
+                      m = re.search(r"x(\d{3,4})", val)
+                      if m: return int(m.group(1))
+              return 0
+
+          out = {
+              "video_id": VIDEO_ID,
+              "privacy": "metadata and one 64 KiB HTTP range sample only; no full video downloaded or uploaded",
+              "instances": [],
+              "selected_instance": None
+          }
+
+          for instance in INSTANCES:
+              row = {"instance": instance}
+              out["instances"].append(row)
+              try:
+                  meta = get_json(f"{instance}/api/v1/videos/{VIDEO_ID}?local=true")
+                  row["metadata_http"] = 200
+                  row["returned_video_id"] = meta.get("videoId")
+                  row["title"] = meta.get("title")
+                  row["duration_seconds"] = meta.get("lengthSeconds")
+                  row["view_count"] = meta.get("viewCount")
+                  if meta.get("videoId") != VIDEO_ID:
+                      raise RuntimeError("Video ID mismatch in metadata")
+                  formats = [x for x in (meta.get("adaptiveFormats") or [])
+                             if isinstance(x, dict) and x.get("itag") is not None]
+                  videos = [x for x in formats
+                            if str(x.get("type") or "").lower().startswith("video/mp4") and height(x)>0]
+                  audios = [x for x in formats
+                            if str(x.get("type") or "").lower().startswith("audio/mp4")]
+                  if not videos:
+                      raise RuntimeError("No MP4 adaptive video format")
+                  capped = [x for x in videos if height(x)<=720]
+                  chosen = max(capped or videos, key=lambda x:(height(x), int(x.get("fps") or 0), int(x.get("bitrate") or 0)))
+                  row["video_itag"] = str(chosen["itag"])
+                  row["video_resolution"] = chosen.get("resolution") or chosen.get("qualityLabel")
+                  row["video_fps"] = chosen.get("fps")
+                  row["video_mime"] = chosen.get("type")
+                  row["video_bitrate"] = chosen.get("bitrate")
+                  if audios:
+                      audio = max(audios, key=lambda x:int(x.get("bitrate") or 0))
+                      row["audio_itag"] = str(audio["itag"])
+                      row["audio_mime"] = audio.get("type")
+                      row["audio_bitrate"] = audio.get("bitrate")
+
+                  query = urllib.parse.urlencode({"id":VIDEO_ID,"itag":str(chosen["itag"]),"local":"true"})
+                  media_url = instance.rstrip("/") + "/latest_version?" + query
+                  req = urllib.request.Request(media_url, headers={
+                      "User-Agent":UA, "Accept":"video/mp4,*/*;q=0.8",
+                      "Accept-Encoding":"identity", "Range":"bytes=0-65535",
+                      "Referer":instance.rstrip("/")+"/", "Origin":instance.rstrip("/")
+                  })
+                  with urllib.request.urlopen(req, timeout=40) as response:
+                      body = response.read(65537)
+                      cr = response.headers.get("Content-Range","")
+                      match = re.fullmatch(r"bytes\s+0-(\d+)/(\d+)",cr.strip())
+                      row["range_http"] = response.status
+                      row["content_range"] = cr
+                      row["content_type"] = response.headers.get("Content-Type")
+                      row["range_sample_bytes"] = len(body)
+                      row["range_sample_sha256"] = hashlib.sha256(body).hexdigest()
+                      row["final_media_host"] = urlparse(response.geturl()).hostname
+                      row["range_supported"] = response.status==206 and bool(match) and len(body)==65536
+                      if match:
+                          row["stream_total_bytes"] = int(match.group(2))
+                  row["status"] = "range_probe_passed" if row["range_supported"] else "range_probe_failed"
+                  if row["range_supported"] and out["selected_instance"] is None:
+                      out["selected_instance"] = instance
+              except Exception as exc:
+                  row["status"] = "failed"
+                  row["error"] = type(exc).__name__ + ": " + str(exc)[:700]
+
+          out["any_instance_passed"] = out["selected_instance"] is not None
+          with open("wesker-probe/report.json","w",encoding="utf-8") as f:
+              json.dump(out,f,indent=2)
+          print(json.dumps(out,indent=2))
+          if not out["any_instance_passed"]:
+              raise SystemExit(1)
+          PY
+      - name: Upload metadata and byte-range probe report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wesker-invidious-network-probe
+          path: wesker-probe/report.json
+          if-no-files-found: warn
+          retention-days: 3
