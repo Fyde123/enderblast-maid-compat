@@ -25,6 +25,12 @@ import mediapipe as mp
 import numpy as np
 
 VIDEO_ID = "h22QPSrEU2w"
+SOURCE_TITLE_HINTS = {
+    "h22QPSrEU2w": "",
+    "LO8V2A_jOHw": "wesker",
+    "5lhVXx06wM4": "wesker",
+    "U7uzHgWO7xg": "wesker",
+}
 INSTANCE = "https://yt.chocolatemoo53.com"
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130 Safari/537.36"
 SAMPLE_FPS = 15
@@ -526,13 +532,16 @@ def process_video(video_path: Path, model_path: Path, out: Path, media: dict[str
 
 
 def main() -> int:
+    global VIDEO_ID
     parser = argparse.ArgumentParser()
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--model", type=Path, required=True)
-    parser.add_argument("--video-out", type=Path, default=Path("/tmp/wesker-source.mp4"))
+    parser.add_argument("--video-id", choices=tuple(SOURCE_TITLE_HINTS), default=VIDEO_ID)
+    parser.add_argument("--video-out", type=Path, default=None)
     args = parser.parse_args()
+    VIDEO_ID = args.video_id
     out = args.output_dir.resolve()
-    video = args.video_out.resolve()
+    video = (args.video_out or Path(f"/tmp/wesker-source-{VIDEO_ID}.mp4")).resolve()
     out.mkdir(parents=True, exist_ok=True)
 
     report: dict[str, Any] = {
@@ -546,6 +555,11 @@ def main() -> int:
         if metadata.get("videoId") != VIDEO_ID:
             raise RuntimeError("Invidious metadata returned a different video ID")
         title = metadata.get("title")
+        required_title_hint = SOURCE_TITLE_HINTS[VIDEO_ID]
+        if required_title_hint and required_title_hint not in str(title or "").lower():
+            raise RuntimeError(
+                f"Source title does not match the expected Wesker reference: {title!r}"
+            )
         duration_metadata = int(metadata.get("lengthSeconds") or 0)
         if duration_metadata <= 0:
             raise RuntimeError("Video duration missing from metadata")
