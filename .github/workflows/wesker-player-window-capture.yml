@@ -63,6 +63,7 @@ jobs:
           echo "0720bf247bd76e6594ea28fa9c6f7c5242be774818997dbbeffc4da460c723bb  .training-model/efficientdet_lite0.tflite" \
             | sha256sum --check -
 
+      # Segment output is re-encoded at 30 FPS so it ends at the requested timeline boundary.
       - name: Capture 04:29-05:51 player-Wesker melee window via HTTP range seek
         shell: bash
         run: |
