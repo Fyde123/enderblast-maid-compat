@@ -135,13 +135,14 @@ jobs:
                 "tor-probe/piped-$label.json")"
               if [ -z "$stream_url" ]; then
                 echo "PIPED_NO_720P_MP4 host=$api"
+                rm -f "tor-probe/piped-$label.json"
                 continue
               fi
-              set +e
-              curl --location --fail --silent --show-error --max-time 90 \
               jq -n --arg title "$title" --argjson duration "$duration" '{title:$title,duration:$duration}' \
                 > "tor-probe/piped-$label-safe.json"
               rm -f "tor-probe/piped-$label.json"
+              set +e
+              curl --location --fail --silent --show-error --max-time 90 \
                 --range 0-65535 -D "tor-probe/piped-$label-headers.txt" \
                 "$stream_url" -o "tor-probe/piped-$label-sample.bin"
               range_rc=$?
