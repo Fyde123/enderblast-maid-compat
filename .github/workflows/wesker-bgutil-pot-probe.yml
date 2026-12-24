@@ -46,6 +46,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/wesker-bgutil-probe"
           git clone --depth 1 --branch 2.0.2 \
             https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git \
             /tmp/bgutil-ytdlp-pot-provider
@@ -53,7 +54,7 @@ jobs:
           npm ci
           npx tsc
           node build/main.js --host 127.0.0.1 --port 4416 \
-            > "wesker-bgutil-probe/bgutil-provider.log" 2>&1 &
+            > "$GITHUB_WORKSPACE/wesker-bgutil-probe/bgutil-provider.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/bgutil-provider.pid"
           for i in $(seq 1 30); do
             if curl --silent --show-error --fail http://127.0.0.1:4416/ping >/dev/null 2>&1; then
@@ -61,13 +62,13 @@ jobs:
               exit 0
             fi
             if ! kill -0 "$(cat "$RUNNER_TEMP/bgutil-provider.pid")" 2>/dev/null; then
-              cat "wesker-bgutil-probe/bgutil-provider.log"
+              cat "$GITHUB_WORKSPACE/wesker-bgutil-probe/bgutil-provider.log"
               exit 1
             fi
             sleep 1
           done
           echo "BGUtil server did not become ready."
-          cat "$RUNNER_TEMP/bgutil-provider.log"
+          cat "$GITHUB_WORKSPACE/wesker-bgutil-probe/bgutil-provider.log"
           exit 1
 
       - name: Probe video metadata and formats without cookies
