@@ -14,7 +14,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
-from wesker_source_pose_audit import nearest_other_actor_observation
+from wesker_source_pose_audit import nearest_other_actor_observation, map_crop_landmarks_to_source
 from wesker_anonymous_box_geometry import nearest_anonymous_box_observation
 
 
@@ -89,6 +89,25 @@ class AnonymousNearestActorTests(unittest.TestCase):
         ))
 
 
+
+
+    def test_crop_landmarks_map_back_to_original_frame_coordinates(self):
+        crop_points = [
+            SimpleNamespace(x=0.25, y=0.50, z=0.20, visibility=0.91, presence=0.87)
+            for _ in range(33)
+        ]
+        mapped = map_crop_landmarks_to_source(
+            crop_points,
+            crop_box=(100, 200, 300, 600),
+            frame_width=1000,
+            frame_height=800,
+        )
+        self.assertEqual(len(mapped), 33)
+        self.assertAlmostEqual(mapped[0].x, 0.15, places=6)
+        self.assertAlmostEqual(mapped[0].y, 0.50, places=6)
+        self.assertAlmostEqual(mapped[0].z, 0.04, places=6)
+        self.assertAlmostEqual(mapped[0].visibility, 0.91, places=6)
+        self.assertAlmostEqual(mapped[0].presence, 0.87, places=6)
 
     def test_anonymous_box_detector_excludes_subject_and_chooses_nearest_other_body(self):
         observation = nearest_anonymous_box_observation(
