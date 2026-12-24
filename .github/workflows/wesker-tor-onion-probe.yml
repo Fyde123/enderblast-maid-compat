@@ -114,7 +114,7 @@ jobs:
               label="$(printf '%s' "$api" | sed 's#https://##; s/[^a-zA-Z0-9]/_/g')"
               echo "PIPED_API_PROBE $api"
               set +e
-              curl --location --fail --silent --show-error --max-time 60 \
+              curl --location --fail --silent --show-error --max-time 20 \
                 "$api/streams/$video_id" -o "tor-probe/piped-$label.json"
               api_rc=$?
               set -e
