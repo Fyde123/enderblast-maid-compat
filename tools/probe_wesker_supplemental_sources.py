@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Metadata and 64-KiB range audit for supplemental Wesker references.
+# Free, metadata-only preflight before any full-source processing.
 
 This tool never downloads a full source file. It records only video metadata,
 a small range-probe checksum, and the chosen public proxy endpoint.
