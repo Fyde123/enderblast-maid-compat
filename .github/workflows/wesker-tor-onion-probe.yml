@@ -66,7 +66,10 @@ jobs:
           for host in "${hosts[@]}"; do
             echo "PROBE_HOST $host"
             set +e
-            curl --location --max-redirs 5 --proto-redir =http,https \
+            # The .onion v3 address authenticates the destination through Tor itself;
+            # this instance's HTTPS certificate is self-signed. -k is scoped only to
+            # these official .onion hosts and no account/session credentials are sent.
+            curl --insecure --location --max-redirs 5 --proto-redir =http,https \
               --fail --silent --show-error --socks5-hostname 127.0.0.1:9150 \
               --max-time 120 -D "tor-probe/headers-$(printf '%s' "$host" | sed 's/[^a-zA-Z0-9]/_/g').txt" \
               "$host/api/v1/videos/$video_id?local=true" \
