@@ -25,7 +25,7 @@ jobs:
           npm install --no-save playwright
           npx playwright install --with-deps chromium
 
-      - name: Render page and capture its visible content
+      - name: Render PDF viewer and capture document network
         run: |
           mkdir -p page-capture
           node <<'NODE'
@@ -34,62 +34,83 @@ jobs:
 
           (async () => {
             const browser = await chromium.launch({ headless: true });
-            const context = await browser.newContext({
-              viewport: { width: 1440, height: 1000 },
-              acceptDownloads: false
-            });
+            const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
             const page = await context.newPage();
             const failures = [];
+            const requests = [];
             const responses = [];
+            const pdfTasks = [];
+            let pdfIndex = 0;
 
             page.on('pageerror', error => failures.push({ type: 'pageerror', message: String(error) }));
             page.on('requestfailed', request => failures.push({
-              type: 'requestfailed',
-              url: request.url(),
+              type: 'requestfailed', url: request.url(),
               error: request.failure()?.errorText || 'unknown'
             }));
+            page.on('request', request => requests.push({
+              url: request.url(), method: request.method(), resourceType: request.resourceType()
+            }));
             page.on('response', response => {
-              const url = response.url();
-              if (/api|json|document|\.js(?:\?|$)/i.test(url)) {
-                responses.push({ status: response.status(), url });
-              }
+              const task = (async () => {
+                const headers = await response.allHeaders().catch(() => ({}));
+                const type = headers['content-type'] || '';
+                const url = response.url();
+                const record = {
+                  status: response.status(), url, contentType: type,
+                  contentLength: headers['content-length'] || null,
+                  contentRange: headers['content-range'] || null,
+                  disposition: headers['content-disposition'] || null
+                };
+                responses.push(record);
+                if (/pdf|octet-stream/i.test(type) || /\.pdf(?:[?#]|$)/i.test(url)
+                    || headers['content-range']) {
+                  try {
+                    const body = await response.body();
+                    const name = 'pdf-response-' + (++pdfIndex) + '.bin';
+                    await fs.writeFile('page-capture/' + name, body);
+                    record.savedBody = name;
+                    record.bodyBytes = body.length;
+                  } catch (error) {
+                    record.bodyError = String(error);
+                  }
+                }
+              })();
+              pdfTasks.push(task);
             });
 
             const url = 'https://lanjutkan-pemeriksaan-wesker-2.tiiny.site/';
             let navigationError = null;
             try {
               await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
-              await page.waitForTimeout(12000);
-              try {
-                await page.waitForLoadState('networkidle', { timeout: 8000 });
-              } catch (_) {
-                // Many document viewers keep background connections open.
-              }
-              await page.waitForTimeout(3000);
+              await page.waitForTimeout(15000);
+              await page.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => {});
+              await page.waitForTimeout(5000);
             } catch (error) {
               navigationError = String(error);
             }
 
-            const snapshot = await page.evaluate(() => {
-              const text = document.body?.innerText || '';
-              const scripts = [...document.scripts].map(s => s.src || '[inline script]');
-              const frames = [...document.querySelectorAll('iframe')].map(f => ({
-                src: f.src,
-                title: f.title
-              }));
-              const resources = performance.getEntriesByType('resource')
-                .map(e => e.name)
-                .filter(name => /\.js(?:\?|$)|api|json|document/i.test(name));
-              return {
-                title: document.title,
-                url: location.href,
-                readyState: document.readyState,
-                text,
-                scripts,
-                frames,
-                resources
-              };
-            });
+            const snapshot = await page.evaluate(() => ({
+              title: document.title,
+              url: location.href,
+              readyState: document.readyState,
+              html: document.documentElement?.outerHTML || '',
+              scripts: [...document.scripts].map(s => ({
+                src: s.src || '[inline script]',
+                inline: s.src ? '' : (s.textContent || '').slice(0, 12000)
+              })),
+              frames: [...document.querySelectorAll('iframe')].map(f => ({
+                src: f.src, title: f.title, id: f.id, className: f.className
+              })),
+              links: [...document.querySelectorAll('a[href]')].map(a => ({
+                text: (a.innerText || '').trim(), href: a.href
+              })),
+              canvases: [...document.querySelectorAll('canvas')].map(c => ({
+                id: c.id, className: c.className, width: c.width, height: c.height
+              })),
+              viewerGlobals: Object.getOwnPropertyNames(window)
+                .filter(k => /pdf|viewer|document|webviewer|instance|reader/i.test(k)).slice(0, 200),
+              resources: performance.getEntriesByType('resource').map(e => e.name)
+            }));
 
             const frameTexts = [];
             for (const frame of page.frames()) {
@@ -98,47 +119,40 @@ jobs:
                 if (value.trim()) frameTexts.push({ url: frame.url(), text: value });
               } catch (_) {}
             }
+            await Promise.allSettled(pdfTasks);
 
-            const report = {
-              navigationError,
-              ...snapshot,
-              frameTexts,
-              responses,
-              failures
-            };
+            const report = { navigationError, ...snapshot, frameTexts, requests, responses, failures };
             await fs.writeFile('page-capture/report.json', JSON.stringify(report, null, 2));
-            await fs.writeFile('page-capture/visible-text.txt', snapshot.text || '');
+            await fs.writeFile('page-capture/page.html', snapshot.html);
+            await fs.writeFile('page-capture/visible-text.txt', frameTexts.map(x => x.text).join('\n\n'));
             await page.screenshot({ path: 'page-capture/page.png', fullPage: true }).catch(() => {});
             await browser.close();
 
-            console.log('=== PAGE TITLE ===');
-            console.log(report.title || '(empty)');
-            console.log('=== NAVIGATION ERROR ===');
-            console.log(navigationError || '(none)');
-            console.log('=== VISIBLE PAGE TEXT (up to 45000 chars) ===');
-            console.log((snapshot.text || '').slice(0, 45000) || '(no body text)');
-            if (frameTexts.length) {
-              console.log('=== FRAME TEXT ===');
-              for (const frame of frameTexts) console.log('FRAME ' + frame.url + '\n' + frame.text.slice(0, 20000));
-            }
-            console.log('=== SCRIPT URLS ===');
-            console.log(JSON.stringify(snapshot.scripts, null, 2));
-            console.log('=== FETCH / SCRIPT RESPONSES ===');
-            console.log(JSON.stringify(responses, null, 2));
-            console.log('=== BROWSER FAILURES ===');
+            console.log('=== TITLE / URL / NAVIGATION ===');
+            console.log(JSON.stringify({ title: report.title, url: report.url, navigationError }));
+            console.log('=== FRAMES / CANVASES / VIEWER GLOBALS ===');
+            console.log(JSON.stringify({
+              frames: report.frames, canvases: report.canvases, viewerGlobals: report.viewerGlobals
+            }, null, 2));
+            console.log('=== DOCUMENT / PDF / RANGE RESPONSES ===');
+            console.log(JSON.stringify(responses.filter(x =>
+              /pdf|octet-stream/i.test(x.contentType || '') || x.contentRange ||
+              /\.pdf(?:[?#]|$)|document|file|blob/i.test(x.url)
+            ), null, 2));
+            console.log('=== ALL REQUEST URLS ===');
+            console.log(JSON.stringify(requests, null, 2));
+            console.log('=== FRAME TEXT ===');
+            console.log(JSON.stringify(frameTexts, null, 2));
+            console.log('=== PAGE ERRORS ===');
             console.log(JSON.stringify(failures, null, 2));
-            if (!snapshot.text.trim() && !frameTexts.length) process.exitCode = 2;
-          })().catch(error => {
-            console.error(error);
-            process.exitCode = 1;
-          });
+          })().catch(error => { console.error(error); process.exitCode = 1; });
           NODE
 
-      - name: Upload rendered page capture
+      - name: Upload complete page and PDF network capture
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: wesker-page-render-capture
+          name: wesker-page-deep-capture
           path: page-capture/
           if-no-files-found: warn
           retention-days: 3
