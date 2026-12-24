@@ -684,10 +684,13 @@ def process_video(video_path: Path, model_path: Path, out: Path, media: dict[str
     options = mp.tasks.vision.PoseLandmarkerOptions(
         base_options=mp.tasks.BaseOptions(model_asset_path=str(model_path)),
         running_mode=mp.tasks.vision.RunningMode.VIDEO,
-        num_poses=4,
-        min_pose_detection_confidence=0.50,
-        min_pose_presence_confidence=0.50,
-        min_tracking_confidence=0.50,
+        # Detect more than one visible actor in busy combat footage. The
+        # Wesker appearance gate remains unchanged at 0.55; these lower
+        # MediaPipe thresholds only widen the anonymous secondary-pose pool.
+        num_poses=8,
+        min_pose_detection_confidence=0.35,
+        min_pose_presence_confidence=0.35,
+        min_tracking_confidence=0.35,
     )
 
     out.mkdir(parents=True, exist_ok=True)
@@ -696,6 +699,9 @@ def process_video(video_path: Path, model_path: Path, out: Path, media: dict[str
     blocks = []
     accepted_total = 0
     candidate_total = 0
+    pose_instances_total = 0
+    frames_with_multiple_poses = 0
+    max_pose_instances_in_frame = 0
     sampled_total = 0
     previous_center: tuple[float, float] | None = None
     previous_motion_gray: np.ndarray | None = None
@@ -751,6 +757,10 @@ def process_video(video_path: Path, model_path: Path, out: Path, media: dict[str
                 image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
                 result = landmarker.detect_for_video(image, timestamp_ms)
                 poses = result.pose_landmarks or []
+                pose_instances_total += len(poses)
+                if len(poses) >= 2:
+                    frames_with_multiple_poses += 1
+                max_pose_instances_in_frame = max(max_pose_instances_in_frame, len(poses))
                 picked, score, center, pose_candidates = choose_candidate(frame, poses, previous_center)
                 candidate_total += 1 if pose_candidates else 0
                 block_candidates += 1 if pose_candidates else 0
@@ -920,11 +930,18 @@ def process_video(video_path: Path, model_path: Path, out: Path, media: dict[str
         "accepted_blocks": accepted_blocks,
         "identity_rejected_blocks": rejected_blocks,
         "pose_candidate_frames": candidate_total,
+        "pose_instances_total": pose_instances_total,
+        "frames_with_multiple_poses": frames_with_multiple_poses,
+        "multiple_pose_frame_rate": round(frames_with_multiple_poses / max(1, sampled_total), 4),
+        "max_pose_instances_in_frame": max_pose_instances_in_frame,
         "appearance_accepted_frames": accepted_total,
         "identity_rate_among_pose_candidate_frames": round(overall_rate, 5),
         "accepted_pose_rows_written": track_rows,
         "pose_quality": pose_quality,
         "appearance_score_threshold": IDENTITY_THRESHOLD,
+        "mediapipe_num_poses": 8,
+        "mediapipe_detection_confidence": 0.35,
+        "secondary_pose_visibility_threshold": 0.35,
         "block_identity_rate_threshold": IDENTITY_RATE_THRESHOLD,
         "appearance_gate_is_biometric_proof": False,
         "semantic_move_labels_created": False,
