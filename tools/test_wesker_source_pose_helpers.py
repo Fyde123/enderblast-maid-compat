@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 from wesker_source_pose_audit import nearest_other_actor_observation
+from wesker_anonymous_box_geometry import nearest_anonymous_box_observation
 
 
 def pose_at(hip_x: float, hip_y: float, torso_px: float = 200.0, visibility: float = 0.95):
@@ -85,6 +86,53 @@ class AnonymousNearestActorTests(unittest.TestCase):
             [self.subject], self.subject, self.subject_hip, 200.0, 1000, 1000
         ))
 
+
+
+    def test_anonymous_box_detector_excludes_subject_and_chooses_nearest_other_body(self):
+        observation = nearest_anonymous_box_observation(
+            [
+                {"bbox_xyxy": [430, 360, 570, 820], "score": 0.99},
+                {"bbox_xyxy": [800, 250, 950, 700], "score": 0.88},
+                {"bbox_xyxy": [600, 350, 720, 750], "score": 0.91},
+            ],
+            subject_bbox=(420, 350, 580, 820),
+            subject_hip_pixels=(500.0, 600.0),
+            subject_torso_scale_pixels=200.0,
+            frame_width=1000,
+            frame_height=1000,
+        )
+        self.assertIsNotNone(observation)
+        self.assertAlmostEqual(observation["relative_x_body_lengths"], 0.8, places=3)
+        self.assertAlmostEqual(observation["relative_y_body_lengths"], -0.25, places=3)
+        self.assertAlmostEqual(observation["distance_body_lengths"], math.hypot(0.8, 0.25), places=3)
+        self.assertEqual(observation["observation_type"], "anonymous_other_actor_box")
+        self.assertFalse(observation["identity_verified"])
+        self.assertNotIn("class_name", observation)
+        self.assertNotIn("entity_type", observation)
+        self.assertNotIn("actor_id", observation)
+
+    def test_anonymous_box_detector_rejects_low_score_and_out_of_range_boxes(self):
+        self.assertIsNone(nearest_anonymous_box_observation(
+            [
+                {"bbox_xyxy": [600, 350, 720, 750], "score": 0.49},
+                {"bbox_xyxy": [960, 350, 999, 950], "score": 0.95},
+            ],
+            subject_bbox=(420, 350, 580, 820),
+            subject_hip_pixels=(500.0, 600.0),
+            subject_torso_scale_pixels=200.0,
+            frame_width=1000,
+            frame_height=1000,
+        ))
+
+    def test_anonymous_box_detector_rejects_degenerate_subject_geometry(self):
+        self.assertIsNone(nearest_anonymous_box_observation(
+            [{"bbox_xyxy": [600, 350, 720, 750], "score": 0.95}],
+            subject_bbox=(420, 350, 580, 820),
+            subject_hip_pixels=(500.0, 600.0),
+            subject_torso_scale_pixels=1.0,
+            frame_width=1000,
+            frame_height=1000,
+        ))
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
