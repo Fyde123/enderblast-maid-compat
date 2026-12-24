@@ -40,7 +40,9 @@ jobs:
           yt-dlp --version
           python -m pip show bgutil-ytdlp-pot-provider
 
-      - name: Build local BGUtil provider server
+      - name: Build and health-check local BGUtil provider server at /ping
+        # The v2.0.2 service exposes /ping, not /health.
+
         shell: bash
         run: |
           set -euo pipefail
@@ -51,15 +53,15 @@ jobs:
           npm ci
           npx tsc
           node build/main.js --host 127.0.0.1 --port 4416 \
-            > "$RUNNER_TEMP/bgutil-provider.log" 2>&1 &
+            > "wesker-bgutil-probe/bgutil-provider.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/bgutil-provider.pid"
           for i in $(seq 1 30); do
-            if curl --silent --show-error --fail http://127.0.0.1:4416/health >/dev/null 2>&1; then
+            if curl --silent --show-error --fail http://127.0.0.1:4416/ping >/dev/null 2>&1; then
               echo "BGUTIL_PROVIDER_READY"
               exit 0
             fi
             if ! kill -0 "$(cat "$RUNNER_TEMP/bgutil-provider.pid")" 2>/dev/null; then
-              cat "$RUNNER_TEMP/bgutil-provider.log"
+              cat "wesker-bgutil-probe/bgutil-provider.log"
               exit 1
             fi
             sleep 1
@@ -118,7 +120,7 @@ jobs:
           PY
           done
           echo "BGUTIL_PROVIDER_LOG_BEGIN"
-          tail -n 100 "$RUNNER_TEMP/bgutil-provider.log" || true
+          tail -n 100 "wesker-bgutil-probe/bgutil-provider.log" || true
           echo "BGUTIL_PROVIDER_LOG_END"
 
       - name: Preserve metadata-only probe diagnostics
