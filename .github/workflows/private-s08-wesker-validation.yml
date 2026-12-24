@@ -20,8 +20,6 @@ jobs:
     name: Test private S08 source on a free public runner
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    env:
-      PRIVATE_REPO_READ_TOKEN: ${{ secrets.PRIVATE_REPO_READ_TOKEN }}
     steps:
       - name: Confirm standard GitHub-hosted runner allocation
         shell: bash
@@ -32,6 +30,8 @@ jobs:
 
       - name: Check whether the private read-only token is configured
         id: private-auth
+        env:
+          PRIVATE_REPO_READ_TOKEN: ${{ secrets.PRIVATE_REPO_READ_TOKEN }}
         shell: bash
         run: |
           if [ -n "${PRIVATE_REPO_READ_TOKEN:-}" ]; then
