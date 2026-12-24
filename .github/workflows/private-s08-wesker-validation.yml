@@ -389,7 +389,6 @@ jobs:
 
       - name: Fail if dedicated-server runtime checks failed
         if: steps.private-auth.outputs.configured == 'true' && steps.runtime.outcome == 'failure'
-        if: steps.runtime.outcome == 'failure'
         shell: bash
         run: |
           echo "Dedicated Server integration did not pass. Review sanitized failure messages above." >&2
