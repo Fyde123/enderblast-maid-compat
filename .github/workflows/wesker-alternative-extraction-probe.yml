@@ -1,0 +1,113 @@
+name: Probe Android VR and Rutube Wesker Source Alternatives
+
+on:
+  push:
+    branches:
+      - inspect-wesker-site-js-20261224
+    paths:
+      - ".github/workflows/wesker-alternative-extraction-probe.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wesker-alternative-extraction-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    name: Probe no-cookie Android VR and Rutube metadata/formats
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install current yt-dlp nightly and FFmpeg
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          python -m pip install --upgrade pip
+          python -m pip install --upgrade --pre yt-dlp
+          yt-dlp --version
+
+      - name: Probe Rutube mirror and YouTube Android VR without cookies
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p wesker-alternative-probe
+          overall=0
+
+          echo "=== RUTUBE_SECRET_ATTACKS ==="
+          set +e
+          yt-dlp --ignore-config --verbose --no-warnings --no-playlist \
+            --dump-single-json \
+            "https://rutube.ru/video/488227db4e74cc6295761d4630e329c0/" \
+            > wesker-alternative-probe/rutube.json \
+            2> wesker-alternative-probe/rutube.stderr
+          rc=$?
+          set -e
+          echo "RUTUBE_PROBE_EXIT $rc"
+          if [ "$rc" -ne 0 ]; then
+            cat wesker-alternative-probe/rutube.stderr
+            overall=1
+          else
+            python - wesker-alternative-probe/rutube.json <<'PY'
+          import json, sys
+          obj=json.load(open(sys.argv[1],encoding="utf-8"))
+          formats=obj.get("formats") or []
+          video=[f for f in formats if f.get("vcodec") not in (None,"none")]
+          print(json.dumps({
+            "extractor":obj.get("extractor"),"title":obj.get("title"),
+            "duration":obj.get("duration"),"format_count":len(formats),
+            "video_formats":[{k:f.get(k) for k in ("format_id","ext","height","width","fps","filesize","filesize_approx","protocol")} for f in sorted(video,key=lambda f:(int(f.get("height") or 0),int(f.get("fps") or 0)),reverse=True)[:10]],
+            "cookies_used":False,"media_downloaded":False
+          },indent=2))
+          PY
+          fi
+
+          echo "=== YOUTUBE_ANDROID_VR_SECRET_ATTACKS ==="
+          set +e
+          yt-dlp --ignore-config --verbose --no-warnings --no-playlist \
+            --extractor-args "youtube:player_client=android_vr" \
+            --dump-single-json \
+            "https://www.youtube.com/watch?v=WMwswv1fF10" \
+            > wesker-alternative-probe/youtube-android-vr.json \
+            2> wesker-alternative-probe/youtube-android-vr.stderr
+          rc=$?
+          set -e
+          echo "YOUTUBE_ANDROID_VR_PROBE_EXIT $rc"
+          if [ "$rc" -ne 0 ]; then
+            cat wesker-alternative-probe/youtube-android-vr.stderr
+            overall=1
+          else
+            python - wesker-alternative-probe/youtube-android-vr.json <<'PY'
+          import json, sys
+          obj=json.load(open(sys.argv[1],encoding="utf-8"))
+          formats=obj.get("formats") or []
+          video=[f for f in formats if f.get("vcodec") not in (None,"none") and f.get("ext")=="mp4"]
+          print(json.dumps({
+            "extractor":obj.get("extractor"),"title":obj.get("title"),
+            "duration":obj.get("duration"),"format_count":len(formats),
+            "mp4_video_formats":[{k:f.get(k) for k in ("format_id","height","width","fps","filesize","filesize_approx","protocol")} for f in sorted(video,key=lambda f:(int(f.get("height") or 0),int(f.get("fps") or 0)),reverse=True)[:10]],
+            "cookies_used":False,"media_downloaded":False
+          },indent=2))
+          PY
+          fi
+          echo "ALTERNATIVE_PROBE_OVERALL $overall"
+          exit "$overall"
+
+      - name: Preserve metadata-only source diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wesker-alternative-source-metadata-probe
+          path: wesker-alternative-probe/**
+          if-no-files-found: ignore
+          retention-days: 7
