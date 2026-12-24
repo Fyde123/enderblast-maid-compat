@@ -24,8 +24,12 @@ INSTANCES = (
 )
 CANDIDATES = {
     "1cI-5hFX5vs": "wesker",
-    "fW2D2efEO3M": "wesker",
-    "8dZngR95jGQ": "wesker",
+    "WMwswv1fF10": "wesker",
+    "S8xVILc31i4": "wesker",
+    "AVCRhrd4LKE": "wesker",
+    "7biZHu3cGV4": "wesker",
+    "Wr1wB_6m5Gs": "wesker",
+    "JS_rowAAij0": "wesker",
     "u6navhBUmyM": "wesker",
     "h22QPSrEU2w": "",
 }
