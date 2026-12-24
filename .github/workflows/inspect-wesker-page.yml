@@ -1,0 +1,144 @@
+name: Inspect Wesker continuation page with JavaScript
+
+on:
+  push:
+    branches:
+      - inspect-wesker-site-js-20261224
+    paths:
+      - ".github/workflows/inspect-wesker-page.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  render-page:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install isolated browser runtime
+        run: |
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+
+      - name: Render page and capture its visible content
+        run: |
+          mkdir -p page-capture
+          node <<'NODE'
+          const fs = require('node:fs/promises');
+          const { chromium } = require('playwright');
+
+          (async () => {
+            const browser = await chromium.launch({ headless: true });
+            const context = await browser.newContext({
+              viewport: { width: 1440, height: 1000 },
+              acceptDownloads: false
+            });
+            const page = await context.newPage();
+            const failures = [];
+            const responses = [];
+
+            page.on('pageerror', error => failures.push({ type: 'pageerror', message: String(error) }));
+            page.on('requestfailed', request => failures.push({
+              type: 'requestfailed',
+              url: request.url(),
+              error: request.failure()?.errorText || 'unknown'
+            }));
+            page.on('response', response => {
+              const url = response.url();
+              if (/api|json|document|\.js(?:\?|$)/i.test(url)) {
+                responses.push({ status: response.status(), url });
+              }
+            });
+
+            const url = 'https://lanjutkan-pemeriksaan-wesker-2.tiiny.site/';
+            let navigationError = null;
+            try {
+              await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
+              await page.waitForTimeout(12000);
+              try {
+                await page.waitForLoadState('networkidle', { timeout: 8000 });
+              } catch (_) {
+                // Many document viewers keep background connections open.
+              }
+              await page.waitForTimeout(3000);
+            } catch (error) {
+              navigationError = String(error);
+            }
+
+            const snapshot = await page.evaluate(() => {
+              const text = document.body?.innerText || '';
+              const scripts = [...document.scripts].map(s => s.src || '[inline script]');
+              const frames = [...document.querySelectorAll('iframe')].map(f => ({
+                src: f.src,
+                title: f.title
+              }));
+              const resources = performance.getEntriesByType('resource')
+                .map(e => e.name)
+                .filter(name => /\.js(?:\?|$)|api|json|document/i.test(name));
+              return {
+                title: document.title,
+                url: location.href,
+                readyState: document.readyState,
+                text,
+                scripts,
+                frames,
+                resources
+              };
+            });
+
+            const frameTexts = [];
+            for (const frame of page.frames()) {
+              try {
+                const value = await frame.locator('body').innerText({ timeout: 2500 });
+                if (value.trim()) frameTexts.push({ url: frame.url(), text: value });
+              } catch (_) {}
+            }
+
+            const report = {
+              navigationError,
+              ...snapshot,
+              frameTexts,
+              responses,
+              failures
+            };
+            await fs.writeFile('page-capture/report.json', JSON.stringify(report, null, 2));
+            await fs.writeFile('page-capture/visible-text.txt', snapshot.text || '');
+            await page.screenshot({ path: 'page-capture/page.png', fullPage: true }).catch(() => {});
+            await browser.close();
+
+            console.log('=== PAGE TITLE ===');
+            console.log(report.title || '(empty)');
+            console.log('=== NAVIGATION ERROR ===');
+            console.log(navigationError || '(none)');
+            console.log('=== VISIBLE PAGE TEXT (up to 45000 chars) ===');
+            console.log((snapshot.text || '').slice(0, 45000) || '(no body text)');
+            if (frameTexts.length) {
+              console.log('=== FRAME TEXT ===');
+              for (const frame of frameTexts) console.log('FRAME ' + frame.url + '\n' + frame.text.slice(0, 20000));
+            }
+            console.log('=== SCRIPT URLS ===');
+            console.log(JSON.stringify(snapshot.scripts, null, 2));
+            console.log('=== FETCH / SCRIPT RESPONSES ===');
+            console.log(JSON.stringify(responses, null, 2));
+            console.log('=== BROWSER FAILURES ===');
+            console.log(JSON.stringify(failures, null, 2));
+            if (!snapshot.text.trim() && !frameTexts.length) process.exitCode = 2;
+          })().catch(error => {
+            console.error(error);
+            process.exitCode = 1;
+          });
+          NODE
+
+      - name: Upload rendered page capture
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wesker-page-render-capture
+          path: page-capture/
+          if-no-files-found: warn
+          retention-days: 3
