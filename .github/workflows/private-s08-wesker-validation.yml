@@ -1,0 +1,313 @@
+name: Private S08 Wesker Validation (free public runner)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - private-s08-validation-bridge
+    paths:
+      - "runner-bridge-trigger/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: private-s08-wesker-validation-bridge
+  cancel-in-progress: false
+
+jobs:
+  validate-and-build:
+    name: Test private S08 source on a free public runner
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out the private audit branch (read-only token)
+        uses: actions/checkout@v4
+        with:
+          repository: Fyde123/ender-blast-maid-compat
+          ref: s08-wesker-source-id-audit
+          token: ${{ secrets.PRIVATE_REPO_READ_TOKEN }}
+          path: private-source
+          persist-credentials: false
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install pinned headless regression dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check "numpy==1.26.4" "opencv-python-headless==4.10.0.84"
+
+      - name: Compile Python modules and run Wesker tactic regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd private-source
+          python -m py_compile \
+            research/wesker-motion/capture_reference.py \
+            research/wesker-motion/wesker_combat_style.py \
+            simulation/headless_lab.py \
+            simulation/wesker_video_replay.py \
+            simulation/test_wesker_relational_tactics.py
+          python simulation/test_wesker_relational_tactics.py
+
+      - name: Re-run S01-S07 headless regression and 24 stress seeds
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd private-source
+          python simulation/headless_lab.py --stress-seeds 24 --report simulation/latest-report.json --quiet
+
+      - name: Set up JDK 17 and Gradle 8.8
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle 8.8
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.8"
+
+      - name: Reconstruct the exact Forge source and overlay audited controller
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd private-source
+          cat source-bundle/part-*.b64 | base64 --decode > source-project.tar.gz
+          echo "5536e98f417a8f97f742c7e9ad953c882893040e12754da2a706200ab4837def  source-project.tar.gz" | sha256sum --check -
+          mkdir -p source
+          tar -xzf source-project.tar.gz -C source
+
+          main_java="source/src/main/java/com/fyde/eftlmwomcompat"
+          test -f source/build.gradle
+          test -f "$main_java/EnderBlastMaidSkill.java"
+          test -f tuned-source/EnderBlastMaidSkill.java
+          test -f tuned-source/UniversalAttackPatternRecognizer.java
+          test -f tuned-source/UniversalMaidBrainExtension.java
+          test -f tuned-source/UniversalWorldObservation.java
+          test -f tuned-source/UniversalPredictiveThreatMapping.java
+          test -f tuned-source/UniversalCombatObjectiveSystem.java
+          test -f tuned-source/UniversalCausalSupportSourceInference.java
+          test -f tuned-source/UniversalRegenerationRecoveryAttribution.java
+          test -f tuned-source/UniversalVerticalTraversal.java
+          test -f tuned-source/AntiStunTagSanitizer.java
+
+          rm -f "$main_java/GitHubIssueBridge.java" "$main_java/TelemetryAnalyzer.java"
+          cp tuned-source/EnderBlastMaidSkill.java "$main_java/EnderBlastMaidSkill.java"
+          cp tuned-source/UniversalAttackPatternRecognizer.java "$main_java/UniversalAttackPatternRecognizer.java"
+          cp tuned-source/AntiStunTagSanitizer.java "$main_java/AntiStunTagSanitizer.java"
+          cp tuned-source/UniversalMaidBrainExtension.java "$main_java/UniversalMaidBrainExtension.java"
+          cp tuned-source/UniversalWorldObservation.java "$main_java/UniversalWorldObservation.java"
+          cp tuned-source/UniversalPredictiveThreatMapping.java "$main_java/UniversalPredictiveThreatMapping.java"
+          cp tuned-source/UniversalCombatObjectiveSystem.java "$main_java/UniversalCombatObjectiveSystem.java"
+          cp tuned-source/UniversalCausalSupportSourceInference.java "$main_java/UniversalCausalSupportSourceInference.java"
+          cp tuned-source/UniversalRegenerationRecoveryAttribution.java "$main_java/UniversalRegenerationRecoveryAttribution.java"
+          cp tuned-source/UniversalVerticalTraversal.java "$main_java/UniversalVerticalTraversal.java"
+
+          sed -i "s/version = '1.1.0'/version = '1.12.5'/" source/build.gradle
+          sed -i 's/version="1.1.0"/version="1.12.5"/' source/src/main/resources/META-INF/mods.toml
+
+          grep -q "getRuntimeProbeTelemetry" "$main_java/EnderBlastMaidSkill.java"
+          ! grep -R -nE "GitHubIssueBridge|TelemetryAnalyzer|api\.github\.com|java\.net\.http\.HttpClient|enderblast_github_bridge" source/src/main/java
+          if grep -nE 'entity\.getUUID|entity\.getType|entity\.getName|BuiltInRegistries\.|\.getRegistryName\(' tuned-source/UniversalWorldObservation.java; then
+            echo "Identity-bearing entity API detected in AI-facing world observer." >&2
+            exit 1
+          fi
+          dimension_pattern='Level\.(OVERWORLD|NETHER|END)|\.dimension\(\)|getLevel\(Level\.|minecraft:(overworld|the_nether|the_end)|dimension_(id|key|name)'
+          if grep -nEi "$dimension_pattern" tuned-source/*.java simulation/runtime-harness/src/main/java/com/fyde/maidlab/MaidLabMod.java; then
+            echo "Dimension-specific selector or dimension metadata found in controller/runtime harness sources." >&2
+            exit 1
+          fi
+          identity_output_pattern='put\("(uuid|type|name)"|target_uuid|_uuid"|getName\(\)\.getString\(\)|attack_animation_name|freestyle_block_hop_support_block|getDescriptionId\(|supportBlock'
+          if grep -nEi "$identity_output_pattern" tuned-source/EnderBlastMaidSkill.java; then
+            echo "Identity-bearing entity or block data found in controller source/telemetry." >&2
+            exit 1
+          fi
+
+      - name: Configure the real Minecraft 1.20.1 Forge dedicated-server probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd private-source/source
+          mkdir -p run
+          printf 'eula=true\n' > run/eula.txt
+          cat > run/server.properties <<'PROPERTIES'
+          level-name=world
+          level-type=minecraft:normal
+          level-seed=20261220
+          generate-structures=false
+          spawn-animals=true
+          spawn-monsters=false
+          difficulty=normal
+          gamemode=survival
+          online-mode=false
+          view-distance=5
+          simulation-distance=5
+          spawn-protection=0
+          motd=EnderBlast Maid Minecraft 1.20.1 Runtime
+          PROPERTIES
+
+          cat >> build.gradle <<'GRADLE'
+
+          def maidPerfMode = providers.gradleProperty('maidPerfMode').getOrElse('baseline')
+          if (!(maidPerfMode in ['baseline'])) {
+              throw new GradleException('Only the baseline runtime profile is enabled.')
+          }
+          sourceSets {
+              maidLab {
+                  java {
+                      srcDir file('../simulation/runtime-harness/src/main/java')
+                      include '**/MaidLabMod.java'
+                  }
+                  resources.srcDir file('../simulation/runtime-harness/src/main/resources')
+                  compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+                  runtimeClasspath += sourceSets.main.output + sourceSets.main.runtimeClasspath
+              }
+          }
+          configurations {
+              maidLabImplementation.extendsFrom configurations.implementation
+              maidLabCompileOnly.extendsFrom configurations.compileOnly
+              maidLabRuntimeOnly.extendsFrom configurations.runtimeOnly
+          }
+          dependencies {
+              maidLabRuntimeOnly fg.deobf('curse.maven:epic-fight-mod-405076:10384601')
+              maidLabRuntimeOnly fg.deobf('curse.maven:touhou-little-maid-355044:8061847')
+              maidLabRuntimeOnly fg.deobf('maven.modrinth:vRO5Udz3:JvsBDQnY')
+              maidLabRuntimeOnly fg.deobf('maven.modrinth:oWx9p4ug:nf0AyjKh')
+              maidLabRuntimeOnly fg.deobf('curse.maven:epic-fight-avalon-1268823:8849430')
+          }
+          minecraft {
+              runs {
+                  server {
+                      source sourceSets.maidLab
+                      workingDirectory project.file('run')
+                      args '--nogui'
+                      property 'mixin.env.remapRefMap', 'true'
+                      property 'mixin.env.refMapRemappingFile', "${projectDir}/build/createSrgToMcp/output.srg"
+                      mods {
+                          ef_tlm_wom_compat { source sourceSets.main }
+                          maid_lab { source sourceSets.maidLab }
+                      }
+                  }
+              }
+          }
+          GRADLE
+
+      - name: Compile the custom server probe (no GameTest)
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle --project-dir private-source/source compileMaidLabJava --no-daemon --stacktrace --console=plain -PmaidPerfMode=baseline
+
+      - name: Launch Minecraft 1.20.1 Forge Dedicated Server and verify S01-S07
+        id: runtime
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -uo pipefail
+          cd private-source
+          rm -f source/run/maid-runtime-report.json source/run/maid-runtime-telemetry.jsonl
+          gradle --project-dir source runServer --no-daemon --stacktrace --console=plain -PmaidPerfMode=baseline
+          gradle_status=$?
+          if [ ! -s source/run/maid-runtime-report.json ]; then
+            echo "Dedicated server did not write maid-runtime-report.json." >&2
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          report = json.loads(Path("source/run/maid-runtime-report.json").read_text(encoding="utf-8"))
+          print(json.dumps(report, indent=2, ensure_ascii=False))
+          gates = [
+              ("s01_passed", "S01 Universal World Observation"),
+              ("s02_passed", "S02 Universal Attack Pattern Recognizer"),
+              ("s03_passed", "S03 Predictive Threat Mapping"),
+              ("s04_passed", "S04 Universal Combat Objective System"),
+              ("s05_causal_support_probe_passed", "S05 causal-source probe"),
+              ("s05_passed", "S05 live causal inference and source destruction"),
+              ("s06_regeneration_recovery_probe_passed", "S06 recovery probe"),
+              ("s06_live_runtime_evidence", "S06 live runtime evidence"),
+              ("s06_passed", "S06 Regeneration & Recovery Attribution"),
+              ("s07_vertical_traversal_probe_passed", "S07 vertical-traversal probe"),
+              ("s07_live_runtime_evidence", "S07 live runtime evidence"),
+              ("s07_passed", "S07 Universal Vertical Traversal"),
+          ]
+          for key, label in gates:
+              if not report.get(key, False):
+                  raise SystemExit(f"{label} did not pass: {key}=false")
+              print(f"{label}: PASS")
+          PY
+          if [ "$gradle_status" -ne 0 ]; then
+            echo "Gradle runServer exited with status $gradle_status." >&2
+            exit "$gradle_status"
+          fi
+
+      - name: Build and reobfuscate the compatibility JAR
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle --project-dir private-source/source build --no-daemon --stacktrace --console=plain -PmaidPerfMode=baseline
+
+      - name: Verify the installable JAR and privacy invariants
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd private-source
+          jar_path="source/build/libs/ef_tlm_wom_compat-1.12.5.jar"
+          test -s "$jar_path"
+          jar tf "$jar_path" > /tmp/private-jar-contents.txt
+          for entry in \
+            "com/fyde/eftlmwomcompat/EnderBlastMaidSkill.class" \
+            "com/fyde/eftlmwomcompat/UniversalAttackPatternRecognizer.class" \
+            "com/fyde/eftlmwomcompat/AntiStunTagSanitizer.class" \
+            "com/fyde/eftlmwomcompat/UniversalMaidBrainExtension.class" \
+            "com/fyde/eftlmwomcompat/UniversalWorldObservation.class" \
+            "com/fyde/eftlmwomcompat/UniversalPredictiveThreatMapping.class" \
+            "com/fyde/eftlmwomcompat/UniversalCombatObjectiveSystem.class" \
+            "com/fyde/eftlmwomcompat/UniversalCausalSupportSourceInference.class" \
+            "com/fyde/eftlmwomcompat/UniversalRegenerationRecoveryAttribution.class" \
+            "com/fyde/eftlmwomcompat/UniversalVerticalTraversal.class" \
+            "com/fyde/eftlmwomcompat/EnderBlastSkillBookItem.class" \
+            "META-INF/mods.toml" \
+            "assets/ef_tlm_wom_compat/textures/gui/skill/ender_blast.png" \
+            "data/ef_tlm_wom_compat/recipes/altar/ender_blast_skill_book.json"; do
+            grep -Fxq "$entry" /tmp/private-jar-contents.txt || { echo "Missing JAR entry: $entry" >&2; exit 1; }
+          done
+          if grep -E "GitHubIssueBridge|TelemetryAnalyzer" /tmp/private-jar-contents.txt; then
+            echo "Removed GitHub telemetry class found in JAR." >&2
+            exit 1
+          fi
+          mkdir -p /tmp/private-jar-audit
+          (cd /tmp/private-jar-audit && jar xf "$GITHUB_WORKSPACE/private-source/$jar_path")
+          if grep -R -a -Eiq 'minecraft:(overworld|the_nether|the_end)|Level\.(OVERWORLD|NETHER|END)|dimension_(id|key|name)' /tmp/private-jar-audit; then
+            echo "Dimension-specific token found in the production JAR." >&2
+            exit 1
+          fi
+          if grep -R -a -Eiq 'freestyle_block_hop_target_uuid|elevated_route_target_uuid|attack_animation_name|freestyle_block_hop_support_block|getDescriptionId' /tmp/private-jar-audit; then
+            echo "Identity-bearing controller telemetry found in the production JAR." >&2
+            exit 1
+          fi
+          sha256sum "$jar_path" | tee /tmp/private-s08-jar-sha256.txt
+          echo "Wesker Python regression: PASS" >> "$GITHUB_STEP_SUMMARY"
+          echo "S01-S07 Dedicated Server acceptance: PASS" >> "$GITHUB_STEP_SUMMARY"
+          echo "ForgeGradle JAR build and privacy audit: PASS" >> "$GITHUB_STEP_SUMMARY"
+          cat /tmp/private-s08-jar-sha256.txt >> "$GITHUB_STEP_SUMMARY"
+          # The JAR is deliberately not uploaded from this public runner.
+          rm -f "$jar_path"
+
+      - name: Fail if dedicated-server runtime checks failed
+        if: steps.runtime.outcome == 'failure'
+        shell: bash
+        run: |
+          echo "Dedicated-server integration did not pass. Review the runtime step above." >&2
+          exit 1
+
+      - name: Remove all checked-out private source and local outputs
+        if: always()
+        shell: bash
+        run: |
+          rm -rf private-source
