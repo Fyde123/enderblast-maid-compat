@@ -92,7 +92,80 @@ jobs:
             echo "PROBE_FAILED host=$host curl_exit=$rc"
           done
           if [ "$passed" -ne 1 ]; then
-            printf '{"status":"FAIL","reason":"No official Invidious onion endpoint returned matching metadata for the known source."}\n' \
+            echo "INVIDIOUS_ALL_UNAVAILABLE; trying documented public Piped API servers"
+            declare -a piped_servers=(
+              "https://pipedapi.kavin.rocks"
+              "https://pipedapi.leptons.xyz"
+              "https://pipedapi.nosebs.ru"
+              "https://pipedapi-libre.kavin.rocks"
+              "https://piped-api.privacy.com.de"
+              "https://pipedapi.adminforge.de"
+              "https://api.piped.yt"
+              "https://pipedapi.drgns.space"
+              "https://pipedapi.owo.si"
+              "https://pipedapi.ducks.party"
+              "https://piped-api.codespace.cz"
+              "https://pipedapi.reallyaweso.me"
+              "https://api.piped.private.coffee"
+              "https://pipedapi.darkness.services"
+              "https://pipedapi.orangenet.cc"
+            )
+            for api in "\${piped_servers[@]}"; do
+              label="$(printf '%s' "$api" | sed 's#https://##; s/[^a-zA-Z0-9]/_/g')"
+              echo "PIPED_API_PROBE $api"
+              set +e
+              curl --location --fail --silent --show-error --max-time 60 \
+                "$api/streams/$video_id" -o "tor-probe/piped-$label.json"
+              api_rc=$?
+              set -e
+              if [ "$api_rc" -ne 0 ] || ! jq -e '(.videoStreams // []) | length > 0' \
+                  "tor-probe/piped-$label.json" >/dev/null 2>&1; then
+                echo "PIPED_API_FAILED host=$api curl_exit=$api_rc"
+                continue
+              fi
+              title="$(jq -r '.title // empty' "tor-probe/piped-$label.json")"
+              duration="$(jq -r '.duration // 0' "tor-probe/piped-$label.json")"
+              if ! printf '%s' "$title" | grep -qi 'wesker'; then
+                echo "PIPED_TITLE_REJECTED host=$api title=$title"
+                continue
+              fi
+              stream_url="$(jq -r '[.videoStreams[] | select((.mimeType // "") | startswith("video/mp4")) | select((.height // 0) >= 720)] | sort_by(.height, .bitrate) | last | .url // empty' \
+                "tor-probe/piped-$label.json")"
+              quality="$(jq -r '[.videoStreams[] | select((.mimeType // "") | startswith("video/mp4")) | select((.height // 0) >= 720)] | sort_by(.height, .bitrate) | last | .quality // empty' \
+                "tor-probe/piped-$label.json")"
+              if [ -z "$stream_url" ]; then
+                echo "PIPED_NO_720P_MP4 host=$api"
+                continue
+              fi
+              set +e
+              curl --location --fail --silent --show-error --max-time 90 \
+                --range 0-65535 -D "tor-probe/piped-$label-headers.txt" \
+                "$stream_url" -o "tor-probe/piped-$label-sample.bin"
+              range_rc=$?
+              set -e
+              status_code="$(awk 'toupper($1) ~ /^HTTP\\// {code=$2} END{print code}' \
+                "tor-probe/piped-$label-headers.txt" 2>/dev/null || true)"
+              sample_bytes="$(wc -c < "tor-probe/piped-$label-sample.bin" 2>/dev/null || echo 0)"
+              content_range="$(grep -i '^content-range:' "tor-probe/piped-$label-headers.txt" | tail -n 1 | tr -d '\\r' || true)"
+              if [ "$range_rc" -eq 0 ] && [ "$status_code" = "206" ] \
+                  && [ "$sample_bytes" = "65536" ] \
+                  && printf '%s' "$content_range" | grep -Eq 'bytes 0-65535/[0-9]+'; then
+                jq --arg host "$api" --arg quality "$quality" \
+                  --arg status "$status_code" --arg content_range "$content_range" \
+                  --argjson duration "$duration" \
+                  '{status:"PASS",api_host:$host,title:.title,duration:$duration,selected_quality:$quality,range_status:$status,content_range:$content_range,video_id:"LO8V2A_jOHw"}' \
+                  "tor-probe/piped-$label.json" | tee "tor-probe/selected.json" > /dev/null
+                printf '{"status":"PASS","route":"piped_api","host":"%s","video_id":"%s"}\\n' \
+                  "$api" "$video_id" > "tor-probe/report.json"
+                passed=1
+                break
+              fi
+              echo "PIPED_RANGE_FAILED host=$api curl_exit=$range_rc status=$status_code bytes=$sample_bytes content_range=$content_range"
+              rm -f "tor-probe/piped-$label-sample.bin"
+            done
+          fi
+          if [ "$passed" -ne 1 ]; then
+            printf '{"status":"FAIL","reason":"Invidious and Piped public routes did not return verified metadata plus a 64 KiB HTTP 206 range."}\\n' \
               > "tor-probe/report.json"
             exit 1
           fi
