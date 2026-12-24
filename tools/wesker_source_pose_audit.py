@@ -25,6 +25,8 @@ import cv2
 import mediapipe as mp
 import numpy as np
 
+from wesker_anonymous_box_geometry import nearest_anonymous_box_observation
+
 VIDEO_ID = "h22QPSrEU2w"
 INSTANCES = (
     "https://yt.chocolatemoo53.com",
@@ -668,7 +670,13 @@ def pose_quality_summary(track_path: Path, sampled_frames: int) -> dict[str, Any
         "per_block": per_block,
     }
 
-def process_video(video_path: Path, model_path: Path, out: Path, media: dict[str, Any]) -> dict[str, Any]:
+def process_video(
+    video_path: Path,
+    model_path: Path,
+    object_model_path: Path,
+    out: Path,
+    media: dict[str, Any],
+) -> dict[str, Any]:
     capture = cv2.VideoCapture(str(video_path))
     if not capture.isOpened():
         raise RuntimeError("OpenCV could not open the downloaded MP4")
@@ -684,13 +692,20 @@ def process_video(video_path: Path, model_path: Path, out: Path, media: dict[str
     options = mp.tasks.vision.PoseLandmarkerOptions(
         base_options=mp.tasks.BaseOptions(model_asset_path=str(model_path)),
         running_mode=mp.tasks.vision.RunningMode.VIDEO,
-        # Detect more than one visible actor in busy combat footage. The
-        # Wesker appearance gate remains unchanged at 0.55; these lower
-        # MediaPipe thresholds only widen the anonymous secondary-pose pool.
+        # The appearance threshold below remains unchanged at 0.55.
         num_poses=8,
         min_pose_detection_confidence=0.35,
         min_pose_presence_confidence=0.35,
         min_tracking_confidence=0.35,
+    )
+    object_options = mp.tasks.vision.ObjectDetectorOptions(
+        base_options=mp.tasks.BaseOptions(model_asset_path=str(object_model_path)),
+        running_mode=mp.tasks.vision.RunningMode.VIDEO,
+        score_threshold=0.50,
+        max_results=20,
+        # The category is used only to filter boxes inside this offline
+        # extractor. It is stripped before any numeric feature is exported.
+        category_allowlist=["person"],
     )
 
     out.mkdir(parents=True, exist_ok=True)
@@ -702,6 +717,11 @@ def process_video(video_path: Path, model_path: Path, out: Path, media: dict[str
     pose_instances_total = 0
     frames_with_multiple_poses = 0
     max_pose_instances_in_frame = 0
+    object_detections_total = 0
+    person_detections_total = 0
+    frames_with_person_box = 0
+    anonymous_box_context_rows = 0
+    anonymous_pose_context_rows = 0
     sampled_total = 0
     previous_center: tuple[float, float] | None = None
     previous_motion_gray: np.ndarray | None = None
@@ -737,7 +757,8 @@ def process_video(video_path: Path, model_path: Path, out: Path, media: dict[str
         }
 
     try:
-        with mp.tasks.vision.PoseLandmarker.create_from_options(options) as landmarker:
+        with mp.tasks.vision.PoseLandmarker.create_from_options(options) as landmarker, \
+                mp.tasks.vision.ObjectDetector.create_from_options(object_options) as object_detector:
             source_index = 0
             last_timestamp = -1
             while True:
@@ -756,6 +777,27 @@ def process_video(video_path: Path, model_path: Path, out: Path, media: dict[str
                 rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                 image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
                 result = landmarker.detect_for_video(image, timestamp_ms)
+                object_result = object_detector.detect_for_video(image, timestamp_ms)
+                person_boxes: list[dict[str, Any]] = []
+                for detection in object_result.detections or []:
+                    object_detections_total += 1
+                    categories = detection.categories or []
+                    best_category = max(categories, key=lambda item: float(item.score), default=None)
+                    if best_category is None or best_category.category_name != "person":
+                        continue
+                    box = detection.bounding_box
+                    person_boxes.append({
+                        "bbox_xyxy": [
+                            float(box.origin_x),
+                            float(box.origin_y),
+                            float(box.origin_x + box.width),
+                            float(box.origin_y + box.height),
+                        ],
+                        "score": float(best_category.score),
+                    })
+                    person_detections_total += 1
+                if person_boxes:
+                    frames_with_person_box += 1
                 poses = result.pose_landmarks or []
                 pose_instances_total += len(poses)
                 if len(poses) >= 2:
@@ -818,9 +860,33 @@ def process_video(video_path: Path, model_path: Path, out: Path, media: dict[str
                         "left_knee": safe_angle(23, 25, 27),
                         "right_knee": safe_angle(24, 26, 28),
                     }
-                    nearest_other_actor = nearest_other_actor_observation(
+                    nearest_pose = nearest_other_actor_observation(
                         poses, picked, hip_pixels, torso_scale_pixels, width, height
                     )
+                    nearest_box = nearest_anonymous_box_observation(
+                        person_boxes,
+                        subject_bbox,
+                        (float(hip_pixels[0]), float(hip_pixels[1])),
+                        torso_scale_pixels,
+                        width,
+                        height,
+                        score_threshold=0.50,
+                    )
+                    candidates = [
+                        item for item in (nearest_pose, nearest_box)
+                        if item is not None
+                    ]
+                    nearest_other_actor = min(
+                        candidates,
+                        key=lambda item: (
+                            float(item["distance_body_lengths"]),
+                            0 if item["observation_type"] == "nearest_other_pose" else 1,
+                        ),
+                    ) if candidates else None
+                    if nearest_pose is not None:
+                        anonymous_pose_context_rows += 1
+                    if nearest_box is not None:
+                        anonymous_box_context_rows += 1
                     shoulder_line = pixel_points[12] - pixel_points[11]
                     row = {
                         "block": block_index,
@@ -896,6 +962,9 @@ def process_video(video_path: Path, model_path: Path, out: Path, media: dict[str
     complete_duration = sampled_total >= int(sampled_expected * 0.98)
     pose_quality = pose_quality_summary(track_path, sampled_total)
     relational_rows = 0
+    pose_context_rows = 0
+    box_context_rows = 0
+    context_type_rows: dict[str, int] = {}
     with track_path.open(encoding="utf-8") as handle:
         for line in handle:
             if not line.strip():
@@ -905,7 +974,20 @@ def process_video(video_path: Path, model_path: Path, out: Path, media: dict[str
             if (observation.get("identity_verified") is False
                     and float(observation.get("visibility_confidence", 0.0)) >= 0.50):
                 relational_rows += 1
+                observation_type = str(observation.get("observation_type", "unknown"))
+                context_type_rows[observation_type] = context_type_rows.get(observation_type, 0) + 1
+                if observation_type == "nearest_other_pose":
+                    pose_context_rows += 1
+                elif observation_type == "anonymous_other_actor_box":
+                    box_context_rows += 1
     pose_quality["nearest_other_actor_rows"] = relational_rows
+    pose_quality["nearest_other_pose_rows"] = pose_context_rows
+    pose_quality["anonymous_box_context_rows"] = box_context_rows
+    pose_quality["nearest_other_actor_observation_types"] = context_type_rows
+    pose_quality["object_detections_total"] = object_detections_total
+    pose_quality["person_detections_total"] = person_detections_total
+    pose_quality["frames_with_person_box"] = frames_with_person_box
+    pose_quality["anonymous_box_candidate_rows"] = anonymous_box_context_rows
     pose_quality["nearest_other_actor_coverage"] = round(
         relational_rows / max(1, int(pose_quality.get("accepted_pose_rows", 0))), 4
     )
@@ -934,6 +1016,16 @@ def process_video(video_path: Path, model_path: Path, out: Path, media: dict[str
         "frames_with_multiple_poses": frames_with_multiple_poses,
         "multiple_pose_frame_rate": round(frames_with_multiple_poses / max(1, sampled_total), 4),
         "max_pose_instances_in_frame": max_pose_instances_in_frame,
+        "object_detector": {
+            "model": "efficientdet_lite0_int8",
+            "score_threshold": 0.50,
+            "category_allowlist_used_offline_only": ["person"],
+            "category_and_detector_identity_persisted": False,
+            "object_detections_total": object_detections_total,
+            "person_detections_total": person_detections_total,
+            "frames_with_person_box": frames_with_person_box,
+            "anonymous_box_context_rows": anonymous_box_context_rows,
+        },
         "appearance_accepted_frames": accepted_total,
         "identity_rate_among_pose_candidate_frames": round(overall_rate, 5),
         "accepted_pose_rows_written": track_rows,
@@ -964,6 +1056,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--model", type=Path, required=True)
+    parser.add_argument("--object-model", type=Path, required=True)
     parser.add_argument("--video-id", choices=tuple(SOURCE_TITLE_HINTS), default=VIDEO_ID)
     parser.add_argument("--video-out", type=Path, default=None)
     args = parser.parse_args()
@@ -1012,7 +1105,10 @@ def main() -> int:
         report["duration_coverage_vs_metadata"] = round(coverage, 5)
         if coverage < 0.98 or media["size_bytes"] != total_bytes:
             raise RuntimeError("Downloaded stream failed duration/size verification")
-        report.update(process_video(video, args.model, out, media))
+        if not args.object_model.is_file():
+            raise RuntimeError(f"Object detector model file is missing: {args.object_model}")
+        report["object_detector_model"] = "efficientdet_lite0_int8"
+        report.update(process_video(video, args.model, args.object_model, out, media))
         report["metadata_title"] = title
         report["status"] = report["status"]
     except Exception as exc:
@@ -1034,6 +1130,8 @@ def main() -> int:
         "rejected_blocks": report.get("identity_rejected_blocks"),
         "accepted_pose_rows": report.get("accepted_pose_rows_written"),
         "camera_compensated_velocity_coverage": (report.get("pose_quality") or {}).get("camera_compensated_velocity_coverage"),
+        "anonymous_box_context_rows": (report.get("pose_quality") or {}).get("anonymous_box_context_rows"),
+        "nearest_other_actor_coverage": (report.get("pose_quality") or {}).get("nearest_other_actor_coverage"),
         "arm_visibility_ge_035": ((report.get("pose_quality") or {}).get("arms") or {}).get("rows_ge_035"),
         "leg_visibility_ge_035": ((report.get("pose_quality") or {}).get("legs") or {}).get("rows_ge_035"),
         "error": report.get("error"),
