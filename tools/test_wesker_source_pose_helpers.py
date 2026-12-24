@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Unit tests for anonymous relative pose features in the public audit helper."""
+"""Includes pose-only and detector-box geometry contracts."""
 from __future__ import annotations
 
 import math
