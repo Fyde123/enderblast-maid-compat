@@ -424,6 +424,72 @@ def structured_landmarks(landmarks: list[Any], relative: list[list[float]]) -> l
     ]
 
 
+def nearest_other_actor_observation(
+    poses: list[list[Any]],
+    selected_subject: list[Any],
+    subject_hip_pixels: np.ndarray,
+    subject_torso_scale_pixels: float,
+    width: int,
+    height: int,
+) -> dict[str, Any] | None:
+    """Export the nearest other visible pose as anonymous relative geometry only."""
+    if subject_torso_scale_pixels <= 1.0:
+        return None
+    candidates = []
+    for landmarks in poses:
+        if landmarks is selected_subject or len(landmarks) < 29:
+            continue
+        torso_visibility = min(
+            float(getattr(landmarks[index], "visibility", 0.0))
+            for index in (11, 12, 23, 24)
+        )
+        visible_count = sum(
+            float(getattr(point, "visibility", 0.0)) >= 0.35
+            for point in landmarks
+        )
+        if torso_visibility < 0.35 or visible_count < 10:
+            continue
+        other_hip = np.mean(
+            np.asarray([
+                [float(landmarks[23].x) * width, float(landmarks[23].y) * height],
+                [float(landmarks[24].x) * width, float(landmarks[24].y) * height],
+            ], dtype=np.float64),
+            axis=0,
+        )
+        relative_x = float((other_hip[0] - subject_hip_pixels[0]) / subject_torso_scale_pixels)
+        relative_y = float((other_hip[1] - subject_hip_pixels[1]) / subject_torso_scale_pixels)
+        distance = math.hypot(relative_x, relative_y)
+        other_shoulder = np.mean(
+            np.asarray([
+                [float(landmarks[11].x) * width, float(landmarks[11].y) * height],
+                [float(landmarks[12].x) * width, float(landmarks[12].y) * height],
+            ], dtype=np.float64),
+            axis=0,
+        )
+        other_torso = max(1.0, float(np.linalg.norm(other_shoulder - other_hip)))
+        scale_ratio = other_torso / subject_torso_scale_pixels
+        if distance < 0.35 or distance > 8.0 or not 0.18 <= scale_ratio <= 3.5:
+            continue
+        # Confidence is deliberately visibility-based, not identity-based.
+        confidence = min(
+            torso_visibility,
+            sum(float(getattr(landmarks[index], "visibility", 0.0))
+                for index in (11, 12, 23, 24)) / 4.0,
+        )
+        candidates.append((distance, {
+            "relative_x_body_lengths": round(relative_x, 5),
+            "relative_y_body_lengths": round(relative_y, 5),
+            "distance_body_lengths": round(distance, 5),
+            "torso_scale_ratio": round(scale_ratio, 5),
+            "visibility_confidence": round(confidence, 4),
+            "observation_type": "nearest_other_pose",
+            "identity_verified": False,
+        }))
+    if not candidates:
+        return None
+    return min(candidates, key=lambda item: item[0])[1]
+
+
 def subject_bbox_pixels(landmarks: list[Any], width: int, height: int) -> tuple[int, int, int, int]:
     """Bounding area used only to exclude the tracked subject from camera-flow features."""
     selected = [
@@ -742,6 +808,9 @@ def process_video(video_path: Path, model_path: Path, out: Path, media: dict[str
                         "left_knee": safe_angle(23, 25, 27),
                         "right_knee": safe_angle(24, 26, 28),
                     }
+                    nearest_other_actor = nearest_other_actor_observation(
+                        poses, picked, hip_pixels, torso_scale_pixels, width, height
+                    )
                     shoulder_line = pixel_points[12] - pixel_points[11]
                     row = {
                         "block": block_index,
@@ -759,6 +828,7 @@ def process_video(video_path: Path, model_path: Path, out: Path, media: dict[str
                             math.degrees(math.atan2(float(shoulder_line[1]), float(shoulder_line[0]))), 3
                         ),
                         "joint_angles_deg": joint_angles,
+                        "nearest_combatant_observation": nearest_other_actor,
                         "root_velocity_camera_compensated_body_lengths_s": velocity,
                         "camera_motion_compensation": camera_quality,
                     }
@@ -815,6 +885,20 @@ def process_video(video_path: Path, model_path: Path, out: Path, media: dict[str
     overall_rate = accepted_total / max(1, candidate_total)
     complete_duration = sampled_total >= int(sampled_expected * 0.98)
     pose_quality = pose_quality_summary(track_path, sampled_total)
+    relational_rows = 0
+    with track_path.open(encoding="utf-8") as handle:
+        for line in handle:
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            observation = row.get("nearest_combatant_observation") or {}
+            if (observation.get("identity_verified") is False
+                    and float(observation.get("visibility_confidence", 0.0)) >= 0.50):
+                relational_rows += 1
+    pose_quality["nearest_other_actor_rows"] = relational_rows
+    pose_quality["nearest_other_actor_coverage"] = round(
+        relational_rows / max(1, int(pose_quality.get("accepted_pose_rows", 0))), 4
+    )
     status = (
         "complete_duration_pose_capture_passed"
         if complete_duration and len(blocks) == total_blocks and accepted_blocks > 0
