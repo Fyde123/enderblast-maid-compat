@@ -398,6 +398,210 @@ def relative_landmarks(landmarks: list[Any]) -> tuple[list[list[float]], float, 
     return rows, scale, [round(float(hip[0]), 6), round(float(hip[1]), 6)], [round(float(shoulder[0]), 6), round(float(shoulder[1]), 6)]
 
 
+
+
+def joint_angle_deg(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> float | None:
+    """Return a 2D joint angle only when all three landmarks are visible."""
+    vectors = (a[:2] - b[:2], c[:2] - b[:2])
+    denominator = float(np.linalg.norm(vectors[0]) * np.linalg.norm(vectors[1]))
+    if denominator < 1e-8:
+        return None
+    cosine = float(np.clip(np.dot(vectors[0], vectors[1]) / denominator, -1.0, 1.0))
+    return round(math.degrees(math.acos(cosine)), 2)
+
+
+def structured_landmarks(landmarks: list[Any], relative: list[list[float]]) -> list[dict[str, Any]]:
+    """Export numeric landmarks in a stable, tool-agnostic representation."""
+    return [
+        {
+            "x": round(float(point.x), 6),
+            "y": round(float(point.y), 6),
+            "z": round(float(getattr(point, "z", 0.0)), 6),
+            "visibility": round(float(getattr(point, "visibility", 1.0)), 4),
+            "body_relative": [relative[index][0], relative[index][1]],
+        }
+        for index, point in enumerate(landmarks)
+    ]
+
+
+def subject_bbox_pixels(landmarks: list[Any], width: int, height: int) -> tuple[int, int, int, int]:
+    """Bounding area used only to exclude the tracked subject from camera-flow features."""
+    selected = [
+        (float(point.x) * width, float(point.y) * height)
+        for point in landmarks
+        if float(getattr(point, "visibility", 1.0)) >= 0.35
+    ]
+    if len(selected) < 4:
+        selected = [
+            (float(landmarks[index].x) * width, float(landmarks[index].y) * height)
+            for index in (11, 12, 23, 24)
+        ]
+    xy = np.asarray(selected, dtype=np.float32)
+    x0, y0 = np.min(xy, axis=0)
+    x1, y1 = np.max(xy, axis=0)
+    pad_x = max(12.0, (x1 - x0) * 0.22)
+    pad_y = max(12.0, (y1 - y0) * 0.16)
+    return (
+        max(0, int(x0 - pad_x)),
+        max(0, int(y0 - pad_y)),
+        min(width - 1, int(x1 + pad_x)),
+        min(height - 1, int(y1 + pad_y)),
+    )
+
+
+def estimate_background_affine(
+    previous_gray: np.ndarray | None,
+    current_gray: np.ndarray,
+    previous_subject_bbox: tuple[int, int, int, int] | None,
+) -> tuple[np.ndarray | None, dict[str, Any]]:
+    """Estimate frame-to-frame camera motion from background features, excluding the actor."""
+    empty = {
+        "method": "background_affine_ransac",
+        "valid": False,
+        "feature_count": 0,
+        "inlier_count": 0,
+        "inlier_ratio": 0.0,
+        "median_reprojection_error_px": None,
+        "affine_scale": None,
+        "affine_rotation_deg": None,
+    }
+    if previous_gray is None or previous_gray.shape != current_gray.shape:
+        return None, empty
+    height, width = previous_gray.shape[:2]
+    mask = np.full((height, width), 255, dtype=np.uint8)
+    if previous_subject_bbox is not None:
+        x0, y0, x1, y1 = previous_subject_bbox
+        cv2.rectangle(mask, (x0, y0), (x1, y1), 0, thickness=-1)
+    features = cv2.goodFeaturesToTrack(
+        previous_gray,
+        maxCorners=500,
+        qualityLevel=0.012,
+        minDistance=7,
+        blockSize=7,
+        mask=mask,
+    )
+    if features is None or len(features) < 12:
+        return None, empty
+    moved, status, _ = cv2.calcOpticalFlowPyrLK(
+        previous_gray,
+        current_gray,
+        features,
+        None,
+        winSize=(21, 21),
+        maxLevel=3,
+        criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 30, 0.01),
+    )
+    if moved is None or status is None:
+        return None, empty
+    good = status.reshape(-1).astype(bool)
+    old_points = features.reshape(-1, 2)[good]
+    new_points = moved.reshape(-1, 2)[good]
+    if len(old_points) < 12:
+        empty["feature_count"] = int(len(old_points))
+        return None, empty
+    matrix, inlier_mask = cv2.estimateAffinePartial2D(
+        old_points,
+        new_points,
+        method=cv2.RANSAC,
+        ransacReprojThreshold=2.75,
+        maxIters=2000,
+        confidence=0.99,
+        refineIters=10,
+    )
+    if matrix is None or inlier_mask is None:
+        empty["feature_count"] = int(len(old_points))
+        return None, empty
+    inliers = inlier_mask.reshape(-1).astype(bool)
+    inlier_count = int(np.count_nonzero(inliers))
+    inlier_ratio = inlier_count / max(1, len(old_points))
+    predicted = cv2.transform(old_points.reshape(-1, 1, 2), matrix).reshape(-1, 2)
+    errors = np.linalg.norm(predicted[inliers] - new_points[inliers], axis=1) if inlier_count else np.array([])
+    median_error = float(np.median(errors)) if len(errors) else None
+    linear = matrix[:, :2]
+    affine_scale = float(math.sqrt(abs(np.linalg.det(linear))))
+    rotation = float(math.degrees(math.atan2(linear[1, 0], linear[0, 0])))
+    quality = {
+        "method": "background_affine_ransac",
+        "valid": bool(
+            inlier_count >= 10
+            and inlier_ratio >= 0.35
+            and median_error is not None
+            and median_error <= 2.75
+            and 0.75 <= affine_scale <= 1.30
+            and abs(rotation) <= 20.0
+        ),
+        "feature_count": int(len(old_points)),
+        "inlier_count": inlier_count,
+        "inlier_ratio": round(inlier_ratio, 4),
+        "median_reprojection_error_px": None if median_error is None else round(median_error, 3),
+        "affine_scale": round(affine_scale, 5),
+        "affine_rotation_deg": round(rotation, 3),
+    }
+    return (matrix if quality["valid"] else None), quality
+
+
+def pose_quality_summary(track_path: Path, sampled_frames: int) -> dict[str, Any]:
+    """Summarize independent visibility and camera-flow coverage without semantic labels."""
+    index_groups = {
+        "torso": (11, 12, 23, 24),
+        "arms": (11, 12, 13, 14, 15, 16),
+        "legs": (23, 24, 25, 26, 27, 28),
+        "feet": (27, 28, 29, 30, 31, 32),
+    }
+    values: dict[str, list[float]] = {name: [] for name in index_groups}
+    velocity_valid = 0
+    rows = 0
+    per_block: dict[str, dict[str, Any]] = {}
+    with track_path.open(encoding="utf-8") as handle:
+        for line in handle:
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            landmarks = row.get("landmarks") or []
+            if len(landmarks) < 33:
+                continue
+            rows += 1
+            block = str(row.get("block", "unknown"))
+            bucket = per_block.setdefault(block, {
+                "pose_rows": 0,
+                "camera_compensated_velocity_rows": 0,
+                "arms_ge_035": 0,
+                "legs_ge_035": 0,
+            })
+            bucket["pose_rows"] += 1
+            if (row.get("camera_motion_compensation") or {}).get("valid") is True:
+                velocity_valid += 1
+                bucket["camera_compensated_velocity_rows"] += 1
+            for name, indexes in index_groups.items():
+                score = min(float(landmarks[i].get("visibility", 0.0)) for i in indexes)
+                values[name].append(score)
+                if score >= 0.35 and name in ("arms", "legs"):
+                    bucket[name + "_ge_035"] += 1
+    def group_report(scores: list[float]) -> dict[str, Any]:
+        return {
+            "median_min_joint_visibility": round(float(np.median(scores)), 4) if scores else None,
+            "rows_ge_035": round(sum(value >= 0.35 for value in scores) / max(1, len(scores)), 4),
+            "rows_ge_065": round(sum(value >= 0.65 for value in scores) / max(1, len(scores)), 4),
+        }
+    for bucket in per_block.values():
+        count = max(1, int(bucket["pose_rows"]))
+        bucket["arms_ge_035_rate"] = round(bucket["arms_ge_035"] / count, 4)
+        bucket["legs_ge_035_rate"] = round(bucket["legs_ge_035"] / count, 4)
+        bucket["camera_compensated_velocity_rate"] = round(
+            bucket["camera_compensated_velocity_rows"] / count, 4
+        )
+    return {
+        "accepted_pose_rows": rows,
+        "pose_rows_per_sampled_frame": round(rows / max(1, sampled_frames), 4),
+        "camera_compensated_velocity_rows": velocity_valid,
+        "camera_compensated_velocity_coverage": round(velocity_valid / max(1, rows), 4),
+        "torso": group_report(values["torso"]),
+        "arms": group_report(values["arms"]),
+        "legs": group_report(values["legs"]),
+        "feet": group_report(values["feet"]),
+        "per_block": per_block,
+    }
+
 def process_video(video_path: Path, model_path: Path, out: Path, media: dict[str, Any]) -> dict[str, Any]:
     capture = cv2.VideoCapture(str(video_path))
     if not capture.isOpened():
@@ -428,6 +632,10 @@ def process_video(video_path: Path, model_path: Path, out: Path, media: dict[str
     candidate_total = 0
     sampled_total = 0
     previous_center: tuple[float, float] | None = None
+    previous_motion_gray: np.ndarray | None = None
+    previous_motion_bbox: tuple[int, int, int, int] | None = None
+    previous_hip_pixels: np.ndarray | None = None
+    previous_pose_time: float | None = None
     block_rows: list[dict[str, Any]] = []
     block_candidates = 0
     block_accepted = 0
@@ -483,21 +691,85 @@ def process_video(video_path: Path, model_path: Path, out: Path, media: dict[str
                 row = None
                 if picked is not None:
                     relative, scale, hip_xy, shoulder_xy = relative_landmarks(picked)
+                    height, width = frame.shape[:2]
+                    pixel_points = np.array(
+                        [[float(point.x) * width, float(point.y) * height]
+                         for point in picked],
+                        dtype=np.float64,
+                    )
+                    hip_pixels = np.mean(pixel_points[[23, 24]], axis=0)
+                    shoulder_pixels = np.mean(pixel_points[[11, 12]], axis=0)
+                    torso_scale_pixels = max(
+                        1.0, float(np.linalg.norm(shoulder_pixels - hip_pixels))
+                    )
+                    source_time = sampled_total / SAMPLE_FPS
+                    subject_bbox = subject_bbox_pixels(picked, width, height)
+                    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                    affine, camera_quality = estimate_background_affine(
+                        previous_motion_gray, gray, previous_motion_bbox
+                    )
+                    velocity = None
+                    dt = (
+                        source_time - previous_pose_time
+                        if previous_pose_time is not None else None
+                    )
+                    if affine is not None and previous_hip_pixels is not None and dt is not None and 0.0 < dt <= 0.50:
+                        previous_homogeneous = np.array(
+                            [previous_hip_pixels[0], previous_hip_pixels[1], 1.0],
+                            dtype=np.float64,
+                        )
+                        camera_predicted_hip = affine @ previous_homogeneous
+                        actor_residual = hip_pixels - camera_predicted_hip
+                        vx = float(actor_residual[0] / torso_scale_pixels / dt)
+                        vy = float(actor_residual[1] / torso_scale_pixels / dt)
+                        if math.isfinite(vx) and math.isfinite(vy) and math.hypot(vx, vy) <= 8.0:
+                            velocity = {
+                                "x_body_lengths_s": round(vx, 5),
+                                "y_body_lengths_s": round(vy, 5),
+                            }
+                        else:
+                            camera_quality["valid"] = False
+                    elif dt is not None and dt > 0.50:
+                        camera_quality["valid"] = False
+                    joint_visibility_threshold = 0.35
+                    def safe_angle(a: int, b: int, c: int) -> float | None:
+                        if min(float(getattr(picked[i], "visibility", 1.0)) for i in (a, b, c)) < joint_visibility_threshold:
+                            return None
+                        return joint_angle_deg(pixel_points[a], pixel_points[b], pixel_points[c])
+                    joint_angles = {
+                        "left_elbow": safe_angle(11, 13, 15),
+                        "right_elbow": safe_angle(12, 14, 16),
+                        "left_knee": safe_angle(23, 25, 27),
+                        "right_knee": safe_angle(24, 26, 28),
+                    }
+                    shoulder_line = pixel_points[12] - pixel_points[11]
                     row = {
                         "block": block_index,
-                        "source_time_s": round(sampled_total / SAMPLE_FPS, 4),
+                        "source_time_s": round(source_time, 4),
                         "pose_detected": True,
                         "actor_identity_confidence": round(score, 4),
                         "actor_identity_verified": True,
                         "landmarks_body_relative": relative,
+                        "landmarks": structured_landmarks(picked, relative),
                         "hip_center_xy": hip_xy,
                         "shoulder_center_xy": shoulder_xy,
+                        "track_center_xy": hip_xy,
                         "torso_scale_image_fraction": round(scale, 6),
+                        "shoulder_line_angle_deg": round(
+                            math.degrees(math.atan2(float(shoulder_line[1]), float(shoulder_line[0]))), 3
+                        ),
+                        "joint_angles_deg": joint_angles,
+                        "root_velocity_camera_compensated_body_lengths_s": velocity,
+                        "camera_motion_compensation": camera_quality,
                     }
                     block_rows.append(row)
                     block_accepted += 1
                     accepted_total += 1
                     previous_center = center
+                    previous_motion_gray = gray
+                    previous_motion_bbox = subject_bbox
+                    previous_hip_pixels = hip_pixels
+                    previous_pose_time = source_time
                 elif pose_candidates:
                     previous_center = None
 
@@ -515,6 +787,10 @@ def process_video(video_path: Path, model_path: Path, out: Path, media: dict[str
                     block_candidates = 0
                     block_accepted = 0
                     previous_center = None
+                    previous_motion_gray = None
+                    previous_motion_bbox = None
+                    previous_hip_pixels = None
+                    previous_pose_time = None
                     print(
                         f"BLOCK {block_index}/{total_blocks} "
                         f"accepted={blocks[-1]['identity_accepted_frames']} "
@@ -538,6 +814,7 @@ def process_video(video_path: Path, model_path: Path, out: Path, media: dict[str
     rejected_blocks = sum(block["status"] == "rejected_by_appearance_gate" for block in blocks)
     overall_rate = accepted_total / max(1, candidate_total)
     complete_duration = sampled_total >= int(sampled_expected * 0.98)
+    pose_quality = pose_quality_summary(track_path, sampled_total)
     status = (
         "complete_duration_pose_capture_passed"
         if complete_duration and len(blocks) == total_blocks and accepted_blocks > 0
@@ -562,6 +839,7 @@ def process_video(video_path: Path, model_path: Path, out: Path, media: dict[str
         "appearance_accepted_frames": accepted_total,
         "identity_rate_among_pose_candidate_frames": round(overall_rate, 5),
         "accepted_pose_rows_written": track_rows,
+        "pose_quality": pose_quality,
         "appearance_score_threshold": IDENTITY_THRESHOLD,
         "block_identity_rate_threshold": IDENTITY_RATE_THRESHOLD,
         "appearance_gate_is_biometric_proof": False,
@@ -654,6 +932,9 @@ def main() -> int:
         "accepted_blocks": report.get("accepted_blocks"),
         "rejected_blocks": report.get("identity_rejected_blocks"),
         "accepted_pose_rows": report.get("accepted_pose_rows_written"),
+        "camera_compensated_velocity_coverage": (report.get("pose_quality") or {}).get("camera_compensated_velocity_coverage"),
+        "arm_visibility_ge_035": ((report.get("pose_quality") or {}).get("arms") or {}).get("rows_ge_035"),
+        "leg_visibility_ge_035": ((report.get("pose_quality") or {}).get("legs") or {}).get("rows_ge_035"),
         "error": report.get("error"),
     }, indent=2), flush=True)
     return 0 if report.get("status") == "complete_duration_pose_capture_passed" else 1
