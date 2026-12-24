@@ -36,8 +36,11 @@ def extract_remote_segment(stream_url: str, instance: str, target: Path) -> dict
         "-headers", headers,
         "-i", stream_url,
         "-t", str(CLIP_DURATION_SECONDS),
-        "-map", "0:v:0", "-an", "-c", "copy",
-        "-avoid_negative_ts", "make_zero",
+        "-map", "0:v:0", "-an",
+        "-vf", "fps=30",
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18",
+        "-pix_fmt", "yuv420p",
+        "-t", str(CLIP_DURATION_SECONDS),
         "-movflags", "+faststart",
         str(target),
     ]
@@ -55,9 +58,9 @@ def extract_remote_segment(stream_url: str, instance: str, target: Path) -> dict
         )
     media = audit.media_probe(target)
     duration = float(media["duration_seconds"])
-    if not 78.0 <= duration <= 86.0:
+    if not 81.5 <= duration <= 82.5:
         raise RuntimeError(
-            f"Extracted clip duration {duration:.3f}s does not match requested 82s window"
+            f"Re-encoded clip duration {duration:.3f}s does not match requested 82s window"
         )
     return {
         "requested_start_seconds": CLIP_START_SECONDS,
@@ -66,7 +69,7 @@ def extract_remote_segment(stream_url: str, instance: str, target: Path) -> dict
         "extracted_bytes": target.stat().st_size,
         "source_full_stream_bytes": None,
         "full_video_downloaded": False,
-        "extraction": "ffmpeg HTTP range seek; video-only stream copy",
+        "extraction": "ffmpeg HTTP range seek; video-only H.264 transcode at 30 FPS to trim exact window",
         "media_probe": media,
     }
 
