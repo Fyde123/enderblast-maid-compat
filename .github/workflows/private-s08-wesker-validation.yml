@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - name: Check out the private audit branch (read-only token)
+      - name: Check out the private audit branch with a read-only token
         uses: actions/checkout@v4
         with:
           repository: Fyde123/ender-blast-maid-compat
@@ -51,17 +51,68 @@ jobs:
             research/wesker-motion/wesker_combat_style.py \
             simulation/headless_lab.py \
             simulation/wesker_video_replay.py \
-            simulation/test_wesker_relational_tactics.py
-          python simulation/test_wesker_relational_tactics.py
+            simulation/test_wesker_relational_tactics.py \
+            > /tmp/private-pycompile.log 2>&1 || {
+              echo "Python syntax compilation failed; private source lines are suppressed."
+              exit 1
+            }
+          python - <<'PY'
+          import contextlib
+          import importlib.util
+          import io
+          import re
+          import sys
+          import unittest
+          from pathlib import Path
+
+          sys.path.insert(0, str(Path("simulation").resolve()))
+          sys.path.insert(0, str(Path("research/wesker-motion").resolve()))
+          spec = importlib.util.spec_from_file_location(
+              "private_wesker_regressions",
+              Path("simulation/test_wesker_relational_tactics.py"),
+          )
+          module = importlib.util.module_from_spec(spec)
+          with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+              spec.loader.exec_module(module)
+          suite = unittest.defaultTestLoader.loadTestsFromModule(module)
+          output = io.StringIO()
+          result = unittest.TextTestRunner(stream=output, verbosity=2).run(suite)
+          print(f"Python regression tests run: {result.testsRun}")
+          print(f"Failures: {len(result.failures)}; errors: {len(result.errors)}; skips: {len(result.skipped)}")
+          for test, _ in result.failures:
+              print(f"FAIL: {test.id()} (assertion detail withheld)")
+          for test, detail in result.errors:
+              frames = re.findall(r'File "([^"]+)", line (\d+)', detail)
+              location = f"{frames[-1][0]}:{frames[-1][1]}" if frames else "location unavailable"
+              error_type = detail.strip().splitlines()[-1].split(":")[0] if detail.strip() else "unknown exception"
+              print(f"ERROR: {test.id()} ({location}; {error_type})")
+          if result.testsRun == 0 or not result.wasSuccessful():
+              raise SystemExit(1)
+          print("Wesker relational tactics regression suite: PASS")
+          PY
 
       - name: Re-run S01-S07 headless regression and 24 stress seeds
         shell: bash
         run: |
           set -euo pipefail
           cd private-source
-          python simulation/headless_lab.py --stress-seeds 24 --report simulation/latest-report.json --quiet
+          if ! python simulation/headless_lab.py --stress-seeds 24 --report simulation/latest-report.json --quiet > /tmp/private-headless.log 2>&1; then
+            echo "S01-S07 headless integration or one of the 24 stress seeds failed."
+            python3 - <<'PY'
+          import json
+          from pathlib import Path
+          report_path = Path("simulation/latest-report.json")
+          if report_path.is_file():
+              report = json.loads(report_path.read_text(encoding="utf-8"))
+              for key, value in report.items():
+                  if isinstance(value, bool) and not value:
+                      print("Failed gate:", key)
+          PY
+            exit 1
+          fi
+          echo "S01-S07 headless regression with 24 stress seeds: PASS"
 
-      - name: Set up JDK 17 and Gradle 8.8
+      - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -72,7 +123,7 @@ jobs:
         with:
           gradle-version: "8.8"
 
-      - name: Reconstruct the exact Forge source and overlay audited controller
+      - name: Reconstruct the exact Forge source and overlay the audited controller
         shell: bash
         run: |
           set -euo pipefail
@@ -85,46 +136,35 @@ jobs:
           main_java="source/src/main/java/com/fyde/eftlmwomcompat"
           test -f source/build.gradle
           test -f "$main_java/EnderBlastMaidSkill.java"
-          test -f tuned-source/EnderBlastMaidSkill.java
-          test -f tuned-source/UniversalAttackPatternRecognizer.java
-          test -f tuned-source/UniversalMaidBrainExtension.java
-          test -f tuned-source/UniversalWorldObservation.java
-          test -f tuned-source/UniversalPredictiveThreatMapping.java
-          test -f tuned-source/UniversalCombatObjectiveSystem.java
-          test -f tuned-source/UniversalCausalSupportSourceInference.java
-          test -f tuned-source/UniversalRegenerationRecoveryAttribution.java
-          test -f tuned-source/UniversalVerticalTraversal.java
-          test -f tuned-source/AntiStunTagSanitizer.java
+          for name in EnderBlastMaidSkill UniversalAttackPatternRecognizer UniversalMaidBrainExtension UniversalWorldObservation UniversalPredictiveThreatMapping UniversalCombatObjectiveSystem UniversalCausalSupportSourceInference UniversalRegenerationRecoveryAttribution UniversalVerticalTraversal AntiStunTagSanitizer; do
+            test -s "tuned-source/$name.java"
+          done
 
           rm -f "$main_java/GitHubIssueBridge.java" "$main_java/TelemetryAnalyzer.java"
-          cp tuned-source/EnderBlastMaidSkill.java "$main_java/EnderBlastMaidSkill.java"
-          cp tuned-source/UniversalAttackPatternRecognizer.java "$main_java/UniversalAttackPatternRecognizer.java"
-          cp tuned-source/AntiStunTagSanitizer.java "$main_java/AntiStunTagSanitizer.java"
-          cp tuned-source/UniversalMaidBrainExtension.java "$main_java/UniversalMaidBrainExtension.java"
-          cp tuned-source/UniversalWorldObservation.java "$main_java/UniversalWorldObservation.java"
-          cp tuned-source/UniversalPredictiveThreatMapping.java "$main_java/UniversalPredictiveThreatMapping.java"
-          cp tuned-source/UniversalCombatObjectiveSystem.java "$main_java/UniversalCombatObjectiveSystem.java"
-          cp tuned-source/UniversalCausalSupportSourceInference.java "$main_java/UniversalCausalSupportSourceInference.java"
-          cp tuned-source/UniversalRegenerationRecoveryAttribution.java "$main_java/UniversalRegenerationRecoveryAttribution.java"
-          cp tuned-source/UniversalVerticalTraversal.java "$main_java/UniversalVerticalTraversal.java"
+          for name in EnderBlastMaidSkill UniversalAttackPatternRecognizer AntiStunTagSanitizer UniversalMaidBrainExtension UniversalWorldObservation UniversalPredictiveThreatMapping UniversalCombatObjectiveSystem UniversalCausalSupportSourceInference UniversalRegenerationRecoveryAttribution UniversalVerticalTraversal; do
+            cp "tuned-source/$name.java" "$main_java/$name.java"
+          done
 
           sed -i "s/version = '1.1.0'/version = '1.12.5'/" source/build.gradle
           sed -i 's/version="1.1.0"/version="1.12.5"/' source/src/main/resources/META-INF/mods.toml
 
           grep -q "getRuntimeProbeTelemetry" "$main_java/EnderBlastMaidSkill.java"
-          ! grep -R -nE "GitHubIssueBridge|TelemetryAnalyzer|api\.github\.com|java\.net\.http\.HttpClient|enderblast_github_bridge" source/src/main/java
-          if grep -nE 'entity\.getUUID|entity\.getType|entity\.getName|BuiltInRegistries\.|\.getRegistryName\(' tuned-source/UniversalWorldObservation.java; then
-            echo "Identity-bearing entity API detected in AI-facing world observer." >&2
+          if grep -R -qE "GitHubIssueBridge|TelemetryAnalyzer|api\.github\.com|java\.net\.http\.HttpClient|enderblast_github_bridge" source/src/main/java; then
+            echo "Removed GitHub telemetry code was detected in reconstructed source."
+            exit 1
+          fi
+          if grep -qE 'entity\.getUUID|entity\.getType|entity\.getName|BuiltInRegistries\.|\.getRegistryName\(' tuned-source/UniversalWorldObservation.java; then
+            echo "Identity-bearing entity API was detected in the AI-facing observer."
             exit 1
           fi
           dimension_pattern='Level\.(OVERWORLD|NETHER|END)|\.dimension\(\)|getLevel\(Level\.|minecraft:(overworld|the_nether|the_end)|dimension_(id|key|name)'
-          if grep -nEi "$dimension_pattern" tuned-source/*.java simulation/runtime-harness/src/main/java/com/fyde/maidlab/MaidLabMod.java; then
-            echo "Dimension-specific selector or dimension metadata found in controller/runtime harness sources." >&2
+          if grep -qEi "$dimension_pattern" tuned-source/*.java simulation/runtime-harness/src/main/java/com/fyde/maidlab/MaidLabMod.java; then
+            echo "Dimension-specific selector or dimension metadata was detected."
             exit 1
           fi
           identity_output_pattern='put\("(uuid|type|name)"|target_uuid|_uuid"|getName\(\)\.getString\(\)|attack_animation_name|freestyle_block_hop_support_block|getDescriptionId\(|supportBlock'
-          if grep -nEi "$identity_output_pattern" tuned-source/EnderBlastMaidSkill.java; then
-            echo "Identity-bearing entity or block data found in controller source/telemetry." >&2
+          if grep -qEi "$identity_output_pattern" tuned-source/EnderBlastMaidSkill.java; then
+            echo "Identity-bearing target/block telemetry was detected."
             exit 1
           fi
 
@@ -201,7 +241,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gradle --project-dir private-source/source compileMaidLabJava --no-daemon --stacktrace --console=plain -PmaidPerfMode=baseline
+          if ! gradle --project-dir private-source/source compileMaidLabJava --no-daemon --stacktrace --console=plain -PmaidPerfMode=baseline > /tmp/private-compile.log 2>&1; then
+            echo "Forge Dedicated Server probe compilation failed; source snippets are withheld."
+            grep -E 'error:|BUILD FAILED|Could not resolve|Could not find|Execution failed' /tmp/private-compile.log | head -25 || true
+            exit 1
+          fi
+          echo "Forge Dedicated Server probe compilation: PASS"
 
       - name: Launch Minecraft 1.20.1 Forge Dedicated Server and verify S01-S07
         id: runtime
@@ -211,17 +256,20 @@ jobs:
           set -uo pipefail
           cd private-source
           rm -f source/run/maid-runtime-report.json source/run/maid-runtime-telemetry.jsonl
-          gradle --project-dir source runServer --no-daemon --stacktrace --console=plain -PmaidPerfMode=baseline
-          gradle_status=$?
+          if gradle --project-dir source runServer --no-daemon --stacktrace --console=plain -PmaidPerfMode=baseline > /tmp/private-runtime.log 2>&1; then
+            gradle_status=0
+          else
+            gradle_status=$?
+          fi
           if [ ! -s source/run/maid-runtime-report.json ]; then
-            echo "Dedicated server did not write maid-runtime-report.json." >&2
+            echo "Dedicated Server did not produce maid-runtime-report.json."
+            grep -E 'Exception|Caused by:|FAILED|ERROR' /tmp/private-runtime.log | tail -25 || true
             exit 1
           fi
           python3 - <<'PY'
           import json
           from pathlib import Path
           report = json.loads(Path("source/run/maid-runtime-report.json").read_text(encoding="utf-8"))
-          print(json.dumps(report, indent=2, ensure_ascii=False))
           gates = [
               ("s01_passed", "S01 Universal World Observation"),
               ("s02_passed", "S02 Universal Attack Pattern Recognizer"),
@@ -238,11 +286,13 @@ jobs:
           ]
           for key, label in gates:
               if not report.get(key, False):
-                  raise SystemExit(f"{label} did not pass: {key}=false")
-              print(f"{label}: PASS")
+                  print(f"FAIL: {label} ({key}=false)")
+                  raise SystemExit(1)
+              print(f"PASS: {label}")
           PY
           if [ "$gradle_status" -ne 0 ]; then
-            echo "Gradle runServer exited with status $gradle_status." >&2
+            echo "Gradle runServer exited with status $gradle_status."
+            grep -E 'Exception|Caused by:|FAILED|ERROR' /tmp/private-runtime.log | tail -25 || true
             exit "$gradle_status"
           fi
 
@@ -250,9 +300,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gradle --project-dir private-source/source build --no-daemon --stacktrace --console=plain -PmaidPerfMode=baseline
+          if ! gradle --project-dir private-source/source build --no-daemon --stacktrace --console=plain -PmaidPerfMode=baseline > /tmp/private-gradle-build.log 2>&1; then
+            echo "ForgeGradle compatibility build failed; source snippets are withheld."
+            grep -E 'error:|BUILD FAILED|Could not resolve|Could not find|Execution failed' /tmp/private-gradle-build.log | head -25 || true
+            exit 1
+          fi
+          echo "ForgeGradle compatibility JAR build: PASS"
 
-      - name: Verify the installable JAR and privacy invariants
+      - name: Verify JAR contents and identity-blind privacy invariants
         shell: bash
         run: |
           set -euo pipefail
@@ -275,39 +330,38 @@ jobs:
             "META-INF/mods.toml" \
             "assets/ef_tlm_wom_compat/textures/gui/skill/ender_blast.png" \
             "data/ef_tlm_wom_compat/recipes/altar/ender_blast_skill_book.json"; do
-            grep -Fxq "$entry" /tmp/private-jar-contents.txt || { echo "Missing JAR entry: $entry" >&2; exit 1; }
+            grep -Fxq "$entry" /tmp/private-jar-contents.txt || { echo "Missing required JAR entry: $entry"; exit 1; }
           done
-          if grep -E "GitHubIssueBridge|TelemetryAnalyzer" /tmp/private-jar-contents.txt; then
-            echo "Removed GitHub telemetry class found in JAR." >&2
+          if grep -Eq 'GitHubIssueBridge|TelemetryAnalyzer' /tmp/private-jar-contents.txt; then
+            echo "GitHub telemetry class found in JAR."
             exit 1
           fi
           mkdir -p /tmp/private-jar-audit
           (cd /tmp/private-jar-audit && jar xf "$GITHUB_WORKSPACE/private-source/$jar_path")
-          if grep -R -a -Eiq 'minecraft:(overworld|the_nether|the_end)|Level\.(OVERWORLD|NETHER|END)|dimension_(id|key|name)' /tmp/private-jar-audit; then
-            echo "Dimension-specific token found in the production JAR." >&2
+          if grep -R -a -qE 'minecraft:(overworld|the_nether|the_end)|Level\.(OVERWORLD|NETHER|END)|dimension_(id|key|name)' /tmp/private-jar-audit; then
+            echo "Dimension-specific token found in JAR."
             exit 1
           fi
-          if grep -R -a -Eiq 'freestyle_block_hop_target_uuid|elevated_route_target_uuid|attack_animation_name|freestyle_block_hop_support_block|getDescriptionId' /tmp/private-jar-audit; then
-            echo "Identity-bearing controller telemetry found in the production JAR." >&2
+          if grep -R -a -qE 'freestyle_block_hop_target_uuid|elevated_route_target_uuid|attack_animation_name|freestyle_block_hop_support_block|getDescriptionId' /tmp/private-jar-audit; then
+            echo "Identity-bearing controller telemetry found in JAR."
             exit 1
           fi
           sha256sum "$jar_path" | tee /tmp/private-s08-jar-sha256.txt
-          echo "Wesker Python regression: PASS" >> "$GITHUB_STEP_SUMMARY"
-          echo "S01-S07 Dedicated Server acceptance: PASS" >> "$GITHUB_STEP_SUMMARY"
-          echo "ForgeGradle JAR build and privacy audit: PASS" >> "$GITHUB_STEP_SUMMARY"
+          echo "Python tactic regression: PASS" >> "$GITHUB_STEP_SUMMARY"
+          echo "S01-S07 Dedicated Server: PASS" >> "$GITHUB_STEP_SUMMARY"
+          echo "ForgeGradle build and privacy audit: PASS" >> "$GITHUB_STEP_SUMMARY"
           cat /tmp/private-s08-jar-sha256.txt >> "$GITHUB_STEP_SUMMARY"
-          # The JAR is deliberately not uploaded from this public runner.
           rm -f "$jar_path"
 
       - name: Fail if dedicated-server runtime checks failed
         if: steps.runtime.outcome == 'failure'
         shell: bash
         run: |
-          echo "Dedicated-server integration did not pass. Review the runtime step above." >&2
+          echo "Dedicated Server integration did not pass. Review sanitized failure messages above." >&2
           exit 1
 
       - name: Remove all checked-out private source and local outputs
         if: always()
         shell: bash
         run: |
-          rm -rf private-source
+          rm -rf private-source /tmp/private-jar-audit /tmp/private-pycompile.log /tmp/private-headless.log /tmp/private-compile.log /tmp/private-runtime.log /tmp/private-gradle-build.log /tmp/private-jar-contents.txt /tmp/private-s08-jar-sha256.txt
