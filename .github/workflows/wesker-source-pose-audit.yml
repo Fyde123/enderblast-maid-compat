@@ -68,12 +68,17 @@ jobs:
           mkdir -p wesker-numeric-output
           failed=0
 
+          # GitHub's default bash shell enables errexit. Disable it for each
+          # source pipeline so one failed source does not suppress later sources.
+          # The source exit code is captured explicitly and the batch fails only
+          # after every configured reference has been attempted.
           # Each source is verified separately; no title-only decision is used for h22.
           for source in "LO8V2A_jOHw melee" "5lhVXx06wM4 dash" "U7uzHgWO7xg solo-room"; do
             set -- $source
             video_id="$1"
             label="$2"
             echo "=== SOURCE ${label} (${video_id}) ==="
+            set +e
             python tools/wesker_source_pose_audit.py \
               --video-id "$video_id" \
               --output-dir "wesker-numeric-output/${label}" \
@@ -81,6 +86,7 @@ jobs:
               --video-out "/tmp/wesker-${video_id}.mp4" \
               2>&1 | tee "wesker-source-${label}.log"
             rc=${PIPESTATUS[0]}
+            set -e
             echo "SOURCE_EXIT ${label} ${rc}"
             if [ "$rc" -ne 0 ]; then failed=1; fi
           done
