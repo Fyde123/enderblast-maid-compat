@@ -71,23 +71,27 @@ jobs:
           cat "$GITHUB_WORKSPACE/wesker-bgutil-probe/bgutil-provider.log"
           exit 1
 
-      - name: Probe video metadata and formats without cookies
+      - name: Probe three player-Wesker sources with BGUtil and no cookies
         shell: bash
         run: |
           set -uo pipefail
           mkdir -p wesker-bgutil-probe
-          for video_id in 7S4Jkuqqr3U F3fLQSVtlL0; do
+          overall=0
+          for video_id in 7S4Jkuqqr3U F3fLQSVtlL0 LO8V2A_jOHw; do
             echo "=== BGUTIL_NO_COOKIE_PROBE $video_id ==="
-            yt-dlp --ignore-config --no-warnings --no-playlist \
-              --extractor-args "youtube:player_client=mweb" \
+            set +e
+            yt-dlp --ignore-config --verbose --no-warnings --no-playlist \
+              --extractor-args "youtube:player_client=mweb,web_music" \
               --extractor-args "youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416" \
               --dump-single-json "https://www.youtube.com/watch?v=$video_id" \
               > "wesker-bgutil-probe/$video_id.json" \
               2> "wesker-bgutil-probe/$video_id.stderr"
             rc=$?
+            set -e
             echo "BGUTIL_PROBE_EXIT $video_id $rc"
             if [ "$rc" -ne 0 ]; then
               cat "wesker-bgutil-probe/$video_id.stderr"
+              overall=1
               continue
             fi
             python - "$video_id" "wesker-bgutil-probe/$video_id.json" <<'PY'
@@ -118,11 +122,15 @@ jobs:
               "cookies_used": False,
               "media_downloaded": False
           }, indent=2))
+          if not formats:
+              raise SystemExit("No MP4 video formats >=480p for this client")
           PY
+            if [ "$?" -ne 0 ]; then overall=1; fi
           done
           echo "BGUTIL_PROVIDER_LOG_BEGIN"
-          tail -n 100 "wesker-bgutil-probe/bgutil-provider.log" || true
+          tail -n 120 "wesker-bgutil-probe/bgutil-provider.log" || true
           echo "BGUTIL_PROVIDER_LOG_END"
+          exit "$overall"
 
       - name: Preserve metadata-only probe diagnostics
         if: always()
