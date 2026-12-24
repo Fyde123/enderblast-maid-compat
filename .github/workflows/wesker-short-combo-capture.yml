@@ -1,0 +1,103 @@
+name: Short Wesker Lost in Nightmares Combo Pose Capture
+
+on:
+  push:
+    branches:
+      - inspect-wesker-site-js-20261224
+    paths:
+      - ".github/workflows/wesker-short-combo-capture.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wesker-short-combo-capture
+  cancel-in-progress: false
+
+jobs:
+  capture:
+    name: Capture one short Wesker melee-combo source
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Check out independent public helper
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install FFmpeg and pose dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          python -m pip install --upgrade pip
+          python -m pip install "numpy==1.26.4" "opencv-python-headless==4.10.0.84" "mediapipe==0.10.21"
+
+      - name: Verify source helper syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m py_compile \
+            tools/wesker_source_pose_audit.py \
+            tools/wesker_anonymous_box_geometry.py \
+            tools/capture_wesker_short_combo_reference.py
+
+      - name: Download and verify pose and object models
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .training-model
+          curl --fail --location --retry 3 --retry-delay 2 \
+            "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task" \
+            -o .training-model/pose_landmarker_full.task
+          echo "5134a3aad27a58b93da0088d431f366da362b44e3ccfbe3462b3827a839011b1  .training-model/pose_landmarker_full.task" \
+            | sha256sum --check -
+          curl --fail --location --retry 3 --retry-delay 2 \
+            "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/int8/latest/efficientdet_lite0.tflite" \
+            -o .training-model/efficientdet_lite0.tflite
+          echo "0720bf247bd76e6594ea28fa9c6f7c5242be774818997dbbeffc4da460c723bb  .training-model/efficientdet_lite0.tflite" \
+            | sha256sum --check -
+
+      - name: Capture short combo source with unchanged Wesker identity gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p wesker-short-output
+          python tools/capture_wesker_short_combo_reference.py \
+            --pose-model .training-model/pose_landmarker_full.task \
+            --object-model .training-model/efficientdet_lite0.tflite \
+            --output-dir wesker-short-output \
+            2>&1 | tee wesker-short-capture.log
+
+      - name: Publish capture summary
+        if: always()
+        shell: bash
+        run: |
+          if [ -f wesker-short-output/short-reference-summary.json ]; then
+            cat wesker-short-output/short-reference-summary.json >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Preserve numeric tracks and summary only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wesker-short-combo-numeric-pose
+          path: |
+            wesker-short-output/**/summary.json
+            wesker-short-output/**/pose_tracks.jsonl
+            wesker-short-output/short-reference-summary.json
+            wesker-short-capture.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Remove video and local models
+        if: always()
+        shell: bash
+        run: |
+          rm -f /tmp/wesker-short-*.mp4 /tmp/wesker-short-*.mp4.part
+          rm -rf .training-model
