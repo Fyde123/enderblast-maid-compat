@@ -1,0 +1,31 @@
+name: Test Anonymous Wesker Pose Helper Geometry
+
+on:
+  push:
+    branches:
+      - inspect-wesker-site-js-20261224
+    paths:
+      - "tools/test_wesker_source_pose_helpers.py"
+      - "tools/wesker_source_pose_audit.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pose-helper-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install fixed pose geometry dependencies
+        run: |
+          python -m pip install --disable-pip-version-check "numpy==1.26.4" "opencv-python-headless==4.10.0.84" "mediapipe==0.10.21"
+      - name: Verify helper and test syntax
+        run: |
+          python -m py_compile tools/wesker_source_pose_audit.py tools/test_wesker_source_pose_helpers.py
+      - name: Run anonymous nearest-actor geometry tests
+        run: python -m unittest tools/test_wesker_source_pose_helpers.py -v
