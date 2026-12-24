@@ -1,0 +1,60 @@
+name: Inspect user-supplied Wesker video preview images
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - inspect-wesker-site-js-20261224
+    paths:
+      - ".github/workflows/inspect-wesker-video-preview.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Retrieve only public preview images for visual identity check
+        run: |
+          mkdir -p video-preview
+          python <<'PY'
+          import urllib.request, json, hashlib
+          from pathlib import Path
+
+          video_id="h22QPSrEU2w"
+          names=[
+            "maxresdefault.jpg","sddefault.jpg","hqdefault.jpg","mqdefault.jpg",
+            "0.jpg","1.jpg","2.jpg","3.jpg"
+          ]
+          report={"video_id":video_id,"purpose":"visual preview identity check only; no video stream downloaded","images":[]}
+          for name in names:
+            url=f"https://i.ytimg.com/vi/{video_id}/{name}"
+            out=Path("video-preview")/name
+            try:
+              req=urllib.request.Request(url,headers={"User-Agent":"Mozilla/5.0"})
+              with urllib.request.urlopen(req,timeout=20) as resp:
+                data=resp.read(4_000_000)
+                out.write_bytes(data)
+                report["images"].append({
+                  "name":name,"status":resp.status,"bytes":len(data),
+                  "content_type":resp.headers.get("Content-Type"),
+                  "sha256":hashlib.sha256(data).hexdigest()
+                })
+            except Exception as exc:
+              report["images"].append({"name":name,"error":type(exc).__name__+": "+str(exc)[:250]})
+          Path("video-preview/report.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
+          print(json.dumps(report,indent=2))
+          if not any(x.get("content_type","").startswith("image/") for x in report["images"]):
+            raise SystemExit(1)
+          PY
+      - name: Upload preview images only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: user-video-preview-images
+          path: video-preview/
+          if-no-files-found: warn
+          retention-days: 3
