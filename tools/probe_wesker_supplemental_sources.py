@@ -33,6 +33,12 @@ CANDIDATES = {
     "JS_rowAAij0": "wesker",
     "u6navhBUmyM": "wesker",
     "h22QPSrEU2w": "",
+    # Full combat-animation source; metadata title is generic, so use visual identity gating.
+    "F3fLQSVtlL0": "",
+    "7S4Jkuqqr3U": "wesker",
+    "LZ78DIP4HiY": "",
+    "RkeDuc_5Sio": "wesker",
+    "8hyYq-13p3Q": "wesker",
 }
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130 Safari/537.36"
 
@@ -165,6 +171,11 @@ def main() -> int:
         "schema_version": 1,
         "purpose": "supplemental Wesker source metadata and 64-KiB range probe only; minimum 480p MP4 accepted for a short dedicated move reference",
         "minimum_resolution_height": 480,
+        "new_focus": [
+            {"video_id": "F3fLQSVtlL0", "useful_windows": ["04:29-05:51 player Wesker melee", "18:20-23:05 main-story Wesker combat"]},
+            {"video_id": "7S4Jkuqqr3U", "useful_window": "Wesker-focused combat move compilation"},
+            {"video_id": "LZ78DIP4HiY", "useful_window": "Wesker melee sequence from Jill perspective"},
+        ],
         "full_videos_downloaded": False,
         "raw_frames_downloaded": False,
         "sources": records,
