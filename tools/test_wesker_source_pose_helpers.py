@@ -14,7 +14,11 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
-from wesker_source_pose_audit import nearest_other_actor_observation, map_crop_landmarks_to_source
+from wesker_source_pose_audit import (
+    nearest_other_actor_observation,
+    map_crop_landmarks_to_source,
+    refine_pose_candidates_from_boxes,
+)
 from wesker_anonymous_box_geometry import nearest_anonymous_box_observation
 
 
@@ -90,6 +94,33 @@ class AnonymousNearestActorTests(unittest.TestCase):
 
 
 
+
+
+    def test_box_crop_refinement_maps_pose_back_to_full_frame(self):
+        class FakeCropLandmarker:
+            def __init__(self):
+                self.calls = 0
+
+            def detect(self, image):
+                self.calls += 1
+                return SimpleNamespace(pose_landmarks=[pose_at(500.0, 500.0, torso_px=120.0)])
+
+        fake = FakeCropLandmarker()
+        frame = np.zeros((1000, 1000, 3), dtype=np.uint8)
+        refined, attempted = refine_pose_candidates_from_boxes(
+            frame,
+            [{"bbox_xyxy": [400, 200, 600, 700], "score": 0.95}],
+            fake,
+            preferred_center=(0.5, 0.5),
+            max_boxes=2,
+        )
+        self.assertEqual(attempted, 1)
+        self.assertEqual(fake.calls, 1)
+        self.assertEqual(len(refined), 1)
+        self.assertEqual(len(refined[0]), 33)
+        self.assertTrue(all(0.0 <= point.x <= 1.0 for point in refined[0]))
+        self.assertTrue(all(0.0 <= point.y <= 1.0 for point in refined[0]))
+        self.assertTrue(all(0.0 <= point.visibility <= 1.0 for point in refined[0]))
 
     def test_crop_landmarks_map_back_to_original_frame_coordinates(self):
         crop_points = [
