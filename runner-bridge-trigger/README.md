@@ -1,1 +1,1 @@
-Free hosted-runner preflight trigger for the isolated private S08 validation bridge. No private source, code, token, build output, or test artifact is stored here.
+Free hosted-runner preflight for the isolated private S08 validation bridge. Private source checkout is skipped until the repository secret PRIVATE_REPO_READ_TOKEN is configured with read-only access. No private source, code, token, build output, or test artifact is stored in this public repository.
