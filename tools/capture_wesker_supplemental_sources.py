@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Capture supplemental Wesker references with the maintained numeric-only pipeline.
 
+# Source audit revision: execute the newly added supplemental capture workflow.
+
 The helper runs only on an ephemeral runner. Full MP4s are deleted after each
 source; artifacts contain numeric pose tracks and summaries only.
 """
