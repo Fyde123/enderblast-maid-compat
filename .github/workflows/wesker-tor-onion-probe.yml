@@ -110,7 +110,7 @@ jobs:
               "https://pipedapi.darkness.services"
               "https://pipedapi.orangenet.cc"
             )
-            for api in "\${piped_servers[@]}"; do
+            for api in "${piped_servers[@]}"; do
               label="$(printf '%s' "$api" | sed 's#https://##; s/[^a-zA-Z0-9]/_/g')"
               echo "PIPED_API_PROBE $api"
               set +e
@@ -139,14 +139,17 @@ jobs:
               fi
               set +e
               curl --location --fail --silent --show-error --max-time 90 \
+              jq -n --arg title "$title" --argjson duration "$duration" '{title:$title,duration:$duration}' \
+                > "tor-probe/piped-$label-safe.json"
+              rm -f "tor-probe/piped-$label.json"
                 --range 0-65535 -D "tor-probe/piped-$label-headers.txt" \
                 "$stream_url" -o "tor-probe/piped-$label-sample.bin"
               range_rc=$?
               set -e
-              status_code="$(awk 'toupper($1) ~ /^HTTP\\// {code=$2} END{print code}' \
+              status_code="$(awk 'toupper($1) ~ /^HTTP/ {code=$2} END{print code}' \
                 "tor-probe/piped-$label-headers.txt" 2>/dev/null || true)"
               sample_bytes="$(wc -c < "tor-probe/piped-$label-sample.bin" 2>/dev/null || echo 0)"
-              content_range="$(grep -i '^content-range:' "tor-probe/piped-$label-headers.txt" | tail -n 1 | tr -d '\\r' || true)"
+              content_range="$(grep -i '^content-range:' "tor-probe/piped-$label-headers.txt" | tail -n 1 | tr -d '\r' || true)"
               if [ "$range_rc" -eq 0 ] && [ "$status_code" = "206" ] \
                   && [ "$sample_bytes" = "65536" ] \
                   && printf '%s' "$content_range" | grep -Eq 'bytes 0-65535/[0-9]+'; then
@@ -154,14 +157,14 @@ jobs:
                   --arg status "$status_code" --arg content_range "$content_range" \
                   --argjson duration "$duration" \
                   '{status:"PASS",api_host:$host,title:.title,duration:$duration,selected_quality:$quality,range_status:$status,content_range:$content_range,video_id:"LO8V2A_jOHw"}' \
-                  "tor-probe/piped-$label.json" | tee "tor-probe/selected.json" > /dev/null
+                  "tor-probe/piped-$label-safe.json" | tee "tor-probe/selected.json" > /dev/null
                 printf '{"status":"PASS","route":"piped_api","host":"%s","video_id":"%s"}\\n' \
                   "$api" "$video_id" > "tor-probe/report.json"
                 passed=1
                 break
               fi
               echo "PIPED_RANGE_FAILED host=$api curl_exit=$range_rc status=$status_code bytes=$sample_bytes content_range=$content_range"
-              rm -f "tor-probe/piped-$label-sample.bin"
+              rm -f "tor-probe/piped-$label-sample.bin" "tor-probe/piped-$label-headers.txt" "tor-probe/piped-$label-safe.json"
             done
           fi
           if [ "$passed" -ne 1 ]; then
@@ -175,7 +178,8 @@ jobs:
         with:
           name: wesker-tor-onion-metadata-probe
           path: |
-            tor-probe/**
+            tor-probe/report.json
+            tor-probe/selected.json
             ${{ runner.temp }}/tor.log
           if-no-files-found: ignore
           retention-days: 3
