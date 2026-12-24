@@ -1,0 +1,142 @@
+name: Probe Free yt-dlp BGUtil PO Token Provider
+
+on:
+  push:
+    branches:
+      - inspect-wesker-site-js-20261224
+    paths:
+      - ".github/workflows/wesker-bgutil-pot-probe.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wesker-bgutil-pot-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    name: Test no-cookie YouTube access with local BGUtil PO token provider
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install latest yt-dlp nightly and free provider plugin
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install --upgrade --pre yt-dlp bgutil-ytdlp-pot-provider
+          yt-dlp --version
+          python -m pip show bgutil-ytdlp-pot-provider
+
+      - name: Build local BGUtil provider server
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch 2.0.2 \
+            https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git \
+            /tmp/bgutil-ytdlp-pot-provider
+          cd /tmp/bgutil-ytdlp-pot-provider/server
+          npm ci
+          npx tsc
+          node build/main.js --host 127.0.0.1 --port 4416 \
+            > "$RUNNER_TEMP/bgutil-provider.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/bgutil-provider.pid"
+          for i in $(seq 1 30); do
+            if curl --silent --show-error --fail http://127.0.0.1:4416/health >/dev/null 2>&1; then
+              echo "BGUTIL_PROVIDER_READY"
+              exit 0
+            fi
+            if ! kill -0 "$(cat "$RUNNER_TEMP/bgutil-provider.pid")" 2>/dev/null; then
+              cat "$RUNNER_TEMP/bgutil-provider.log"
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "BGUtil server did not become ready."
+          cat "$RUNNER_TEMP/bgutil-provider.log"
+          exit 1
+
+      - name: Probe video metadata and formats without cookies
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p wesker-bgutil-probe
+          for video_id in 7S4Jkuqqr3U F3fLQSVtlL0; do
+            echo "=== BGUTIL_NO_COOKIE_PROBE $video_id ==="
+            yt-dlp --ignore-config --no-warnings --no-playlist \
+              --extractor-args "youtube:player_client=mweb" \
+              --extractor-args "youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416" \
+              --dump-single-json "https://www.youtube.com/watch?v=$video_id" \
+              > "wesker-bgutil-probe/$video_id.json" \
+              2> "wesker-bgutil-probe/$video_id.stderr"
+            rc=$?
+            echo "BGUTIL_PROBE_EXIT $video_id $rc"
+            if [ "$rc" -ne 0 ]; then
+              cat "wesker-bgutil-probe/$video_id.stderr"
+              continue
+            fi
+            python - "$video_id" "wesker-bgutil-probe/$video_id.json" <<'PY'
+          import json, sys
+          video_id, path = sys.argv[1:]
+          obj = json.load(open(path, encoding="utf-8"))
+          formats = [
+              f for f in obj.get("formats", [])
+              if f.get("vcodec") not in (None, "none")
+              and f.get("ext") == "mp4"
+              and int(f.get("height") or 0) >= 480
+          ]
+          best = sorted(
+              formats,
+              key=lambda f: (int(f.get("height") or 0), int(f.get("fps") or 0), int(f.get("tbr") or 0)),
+              reverse=True,
+          )[:8]
+          print(json.dumps({
+              "video_id": video_id,
+              "title": obj.get("title"),
+              "duration": obj.get("duration"),
+              "formats_count": len(obj.get("formats", [])),
+              "mp4_video_formats_ge_480p": [
+                  {k:f.get(k) for k in ("format_id","height","fps","filesize","filesize_approx","protocol")}
+                  for f in best
+              ],
+              "has_720p_mp4": any(int(f.get("height") or 0) >= 720 for f in formats),
+              "cookies_used": False,
+              "media_downloaded": False
+          }, indent=2))
+          PY
+          done
+          echo "BGUTIL_PROVIDER_LOG_BEGIN"
+          tail -n 100 "$RUNNER_TEMP/bgutil-provider.log" || true
+          echo "BGUTIL_PROVIDER_LOG_END"
+
+      - name: Preserve metadata-only probe diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wesker-bgutil-no-cookie-metadata-probe
+          path: |
+            wesker-bgutil-probe/**
+            $RUNNER_TEMP/bgutil-provider.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Stop provider server and remove temporary source
+        if: always()
+        shell: bash
+        run: |
+          if [ -f "$RUNNER_TEMP/bgutil-provider.pid" ]; then
+            kill "$(cat "$RUNNER_TEMP/bgutil-provider.pid")" 2>/dev/null || true
+          fi
+          rm -rf /tmp/bgutil-ytdlp-pot-provider
