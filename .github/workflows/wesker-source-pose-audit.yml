@@ -1,4 +1,4 @@
-name: Wesker Video Source Pose Audit (Ephemeral / Numeric Only)
+name: Wesker Dedicated Melee, Dash and Solo Pose Audit (Ephemeral / Numeric Only)
 
 on:
   push:
@@ -18,9 +18,9 @@ concurrency:
 
 jobs:
   pose-audit:
-    name: Download temporarily, inspect 15-second blocks, discard source MP4
+    name: Download verified references temporarily and inspect 15-second blocks
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 80
     steps:
       - name: Check out standalone public utility
         uses: actions/checkout@v4
@@ -61,35 +61,51 @@ jobs:
           echo "5134a3aad27a58b93da0088d431f366da362b44e3ccfbe3462b3827a839011b1  .training-model/pose_landmarker_full.task" \
             | sha256sum --check -
 
-      - name: Capture source pose evidence using strict identity gates
+      - name: Capture dedicated melee, dash and solo Wesker references
         shell: bash
         run: |
-          set -o pipefail
-          python tools/wesker_source_pose_audit.py \
-            --output-dir wesker-numeric-output \
-            --model .training-model/pose_landmarker_full.task \
-            2>&1 | tee wesker-source-pose-audit.log
+          set -uo pipefail
+          mkdir -p wesker-numeric-output
+          failed=0
 
-      - name: Publish gate summary (metadata and numeric counts only)
+          # Each source is verified separately; no title-only decision is used for h22.
+          for source in "LO8V2A_jOHw melee" "5lhVXx06wM4 dash" "U7uzHgWO7xg solo-room"; do
+            set -- $source
+            video_id="$1"
+            label="$2"
+            echo "=== SOURCE ${label} (${video_id}) ==="
+            python tools/wesker_source_pose_audit.py \
+              --video-id "$video_id" \
+              --output-dir "wesker-numeric-output/${label}" \
+              --model .training-model/pose_landmarker_full.task \
+              --video-out "/tmp/wesker-${video_id}.mp4" \
+              2>&1 | tee "wesker-source-${label}.log"
+            rc=${PIPESTATUS[0]}
+            echo "SOURCE_EXIT ${label} ${rc}"
+            if [ "$rc" -ne 0 ]; then failed=1; fi
+          done
+
+          exit "$failed"
+
+      - name: Publish per-source gate summaries
         if: always()
         shell: bash
         run: |
-          if [ -f wesker-numeric-output/summary.json ]; then
-            echo "## Wesker source pose audit" >> "$GITHUB_STEP_SUMMARY"
-            cat wesker-numeric-output/summary.json >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "No audit summary was produced. Inspect the job log." >> "$GITHUB_STEP_SUMMARY"
-          fi
+          for summary in wesker-numeric-output/*/summary.json; do
+            [ -f "$summary" ] || continue
+            echo "## ${summary}" >> "$GITHUB_STEP_SUMMARY"
+            cat "$summary" >> "$GITHUB_STEP_SUMMARY"
+          done
 
-      - name: Preserve numeric pose tracks and gate report only
+      - name: Preserve numeric pose tracks and gate reports only
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: wesker-numeric-pose-audit
+          name: wesker-dedicated-source-numeric-pose-audit
           path: |
-            wesker-numeric-output/summary.json
-            wesker-numeric-output/pose_tracks.jsonl
-            wesker-source-pose-audit.log
+            wesker-numeric-output/**/summary.json
+            wesker-numeric-output/**/pose_tracks.jsonl
+            wesker-source-*.log
           if-no-files-found: warn
           retention-days: 3
 
@@ -97,5 +113,5 @@ jobs:
         if: always()
         shell: bash
         run: |
-          rm -f /tmp/wesker-source.mp4 /tmp/wesker-source.mp4.part
+          rm -f /tmp/wesker-source-*.mp4 /tmp/wesker-source-*.mp4.part
           rm -rf .training-model
