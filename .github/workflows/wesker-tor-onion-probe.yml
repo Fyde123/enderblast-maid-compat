@@ -31,7 +31,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/tor-data"
-          tor --SocksPort 9050 --DataDirectory "$RUNNER_TEMP/tor-data" \
+          tor --SocksPort 9150 --DataDirectory "$RUNNER_TEMP/tor-data" \
               --Log "notice file $RUNNER_TEMP/tor.log" &
           echo $! > "$RUNNER_TEMP/tor.pid"
           ready=0
@@ -66,7 +66,7 @@ jobs:
           for host in "${hosts[@]}"; do
             echo "PROBE_HOST $host"
             set +e
-            curl --fail --silent --show-error --socks5-hostname 127.0.0.1:9050 \
+            curl --fail --silent --show-error --socks5-hostname 127.0.0.1:9150 \
               --max-time 120 "$host/api/v1/videos/$video_id?local=true" \
               -o "tor-probe/response.json"
             rc=$?
