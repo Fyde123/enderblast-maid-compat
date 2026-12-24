@@ -61,15 +61,19 @@ jobs:
           declare -a hosts=(
             "http://nerdvpneaggggfdiurknszkbmhvjndks5z5k3g5yp4nhphflh3n3boad.onion"
             "http://inv.nadekonw7plitnjuawu6ytjsl7jlglk2t6pyq6eftptmiv3dvqndwvyd.onion"
+            "https://yt.chocolatemoo53.com"
+            "https://invidious.tiekoetter.com"
+            "https://invidious.nerdvpn.de"
           )
           passed=0
           for host in "${hosts[@]}"; do
             echo "PROBE_HOST $host"
             set +e
-            # The .onion v3 address authenticates the destination through Tor itself;
-            # this instance's HTTPS certificate is self-signed. -k is scoped only to
-            # these official .onion hosts and no account/session credentials are sent.
-            curl --insecure --location --max-redirs 5 --proto-redir =http,https \
+            # Onion addresses authenticate the destination through Tor itself.
+            # Only onion endpoints may use -k for a self-signed TLS certificate.
+            tls_options=()
+            if [[ "$host" == *".onion" ]]; then tls_options+=(--insecure); fi
+            curl "${tls_options[@]}" --location --max-redirs 5 --proto-redir =http,https \
               --fail --silent --show-error --socks5-hostname 127.0.0.1:9150 \
               --max-time 120 -D "tor-probe/headers-$(printf '%s' "$host" | sed 's/[^a-zA-Z0-9]/_/g').txt" \
               "$host/api/v1/videos/$video_id?local=true" \
