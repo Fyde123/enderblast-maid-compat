@@ -19,6 +19,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import cv2
@@ -367,7 +368,12 @@ def choose_candidate(
             (float(landmarks[23].y) + float(landmarks[24].y)) * 0.5,
         )
         continuity = 0.0 if previous_center is None else math.dist(center, previous_center)
-        rank = score * 2.0 - continuity * 0.75
+        arm_quality = min(float(getattr(landmarks[i], "visibility", 0.0))
+                          for i in (11, 12, 13, 14, 15, 16))
+        leg_quality = min(float(getattr(landmarks[i], "visibility", 0.0))
+                          for i in (23, 24, 25, 26, 27, 28))
+        quality_tiebreak = 0.01 * ((arm_quality + leg_quality) * 0.5)
+        rank = score * 2.0 - continuity * 0.75 + quality_tiebreak
         options.append((rank, score, landmarks, center))
     if not options:
         return None, 0.0, None, candidate_count
@@ -490,6 +496,89 @@ def nearest_other_actor_observation(
     if not candidates:
         return None
     return min(candidates, key=lambda item: item[0])[1]
+
+
+def map_crop_landmarks_to_source(
+    landmarks: list[Any],
+    crop_box: tuple[int, int, int, int],
+    frame_width: int,
+    frame_height: int,
+) -> list[Any]:
+    """Map crop-normalized landmarks back to original-frame normalized space."""
+    x0, y0, x1, y1 = crop_box
+    crop_width = max(1, x1 - x0)
+    crop_height = max(1, y1 - y0)
+    mapped = []
+    for point in landmarks:
+        x = (x0 + float(point.x) * crop_width) / frame_width
+        y = (y0 + float(point.y) * crop_height) / frame_height
+        z = float(getattr(point, "z", 0.0)) * crop_width / frame_width
+        values = {
+            "x": min(1.0, max(0.0, x)),
+            "y": min(1.0, max(0.0, y)),
+            "z": z,
+            "visibility": float(getattr(point, "visibility", 1.0)),
+        }
+        if hasattr(point, "presence"):
+            values["presence"] = float(point.presence)
+        mapped.append(SimpleNamespace(**values))
+    return mapped
+
+
+def refine_pose_candidates_from_boxes(
+    frame: np.ndarray,
+    detections: list[dict[str, Any]],
+    crop_landmarker: Any,
+    preferred_center: tuple[float, float] | None,
+    max_boxes: int,
+) -> tuple[list[list[Any]], int]:
+    """Upscale anonymous person boxes and re-detect pose without class labels."""
+    height, width = frame.shape[:2]
+    candidates = []
+    for detection in detections:
+        box = detection.get("bbox_xyxy")
+        if not box or len(box) != 4:
+            continue
+        x0, y0, x1, y1 = (float(value) for value in box)
+        center_x, center_y = (x0 + x1) * 0.5, (y0 + y1) * 0.5
+        score = float(detection.get("score", 0.0))
+        if preferred_center is None:
+            rank = -score
+        else:
+            rank = math.dist(
+                (center_x / width, center_y / height), preferred_center
+            ) - score * 0.03
+        candidates.append((rank, x0, y0, x1, y1))
+    candidates.sort(key=lambda item: item[0])
+
+    refined: list[list[Any]] = []
+    attempted = 0
+    for _, bx0, by0, bx1, by1 in candidates[:max(1, max_boxes)]:
+        box_width = max(1.0, bx1 - bx0)
+        box_height = max(1.0, by1 - by0)
+        margin_x = max(8.0, box_width * 0.16)
+        margin_y = max(8.0, box_height * 0.12)
+        x0 = max(0, int(math.floor(bx0 - margin_x)))
+        y0 = max(0, int(math.floor(by0 - margin_y)))
+        x1 = min(width, int(math.ceil(bx1 + margin_x)))
+        y1 = min(height, int(math.ceil(by1 + margin_y)))
+        if x1 - x0 < 24 or y1 - y0 < 48:
+            continue
+        crop = frame[y0:y1, x0:x1]
+        if crop.size == 0:
+            continue
+        scale = min(4.0, max(1.0, 512.0 / max(crop.shape[0], crop.shape[1])))
+        if scale > 1.0:
+            crop = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+        rgb = cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)
+        image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+        result = crop_landmarker.detect(image)
+        attempted += 1
+        for pose in result.pose_landmarks or []:
+            mapped = map_crop_landmarks_to_source(pose, (x0, y0, x1, y1), width, height)
+            if len(mapped) >= 33:
+                refined.append(mapped)
+    return refined, attempted
 
 
 def subject_bbox_pixels(landmarks: list[Any], width: int, height: int) -> tuple[int, int, int, int]:
@@ -676,6 +765,7 @@ def process_video(
     object_model_path: Path,
     out: Path,
     media: dict[str, Any],
+    max_crop_boxes: int = 2,
 ) -> dict[str, Any]:
     capture = cv2.VideoCapture(str(video_path))
     if not capture.isOpened():
@@ -703,9 +793,15 @@ def process_video(
         running_mode=mp.tasks.vision.RunningMode.VIDEO,
         score_threshold=0.50,
         max_results=20,
-        # The category is used only to filter boxes inside this offline
-        # extractor. It is stripped before any numeric feature is exported.
         category_allowlist=["person"],
+    )
+    crop_options = mp.tasks.vision.PoseLandmarkerOptions(
+        base_options=mp.tasks.BaseOptions(model_asset_path=str(model_path)),
+        running_mode=mp.tasks.vision.RunningMode.IMAGE,
+        num_poses=1,
+        min_pose_detection_confidence=0.35,
+        min_pose_presence_confidence=0.35,
+        min_tracking_confidence=0.35,
     )
 
     out.mkdir(parents=True, exist_ok=True)
@@ -722,6 +818,10 @@ def process_video(
     frames_with_person_box = 0
     anonymous_box_context_rows = 0
     anonymous_pose_context_rows = 0
+    crop_refinement_frames = 0
+    crop_refinement_attempts = 0
+    crop_pose_candidates_total = 0
+    crop_identity_selected_rows = 0
     sampled_total = 0
     previous_center: tuple[float, float] | None = None
     previous_motion_gray: np.ndarray | None = None
@@ -758,7 +858,8 @@ def process_video(
 
     try:
         with mp.tasks.vision.PoseLandmarker.create_from_options(options) as landmarker, \
-                mp.tasks.vision.ObjectDetector.create_from_options(object_options) as object_detector:
+                mp.tasks.vision.ObjectDetector.create_from_options(object_options) as object_detector, \
+                mp.tasks.vision.PoseLandmarker.create_from_options(crop_options) as crop_landmarker:
             source_index = 0
             last_timestamp = -1
             while True:
@@ -803,7 +904,37 @@ def process_video(
                 if len(poses) >= 2:
                     frames_with_multiple_poses += 1
                 max_pose_instances_in_frame = max(max_pose_instances_in_frame, len(poses))
-                picked, score, center, pose_candidates = choose_candidate(frame, poses, previous_center)
+                base_picked, _, _, _ = choose_candidate(frame, poses, previous_center)
+                refine_needed = base_picked is None
+                preferred_center = None
+                if base_picked is not None:
+                    preferred_center = (
+                        (float(base_picked[23].x) + float(base_picked[24].x)) * 0.5,
+                        (float(base_picked[23].y) + float(base_picked[24].y)) * 0.5,
+                    )
+                    base_arm_quality = min(
+                        float(getattr(base_picked[i], "visibility", 0.0))
+                        for i in (11, 12, 13, 14, 15, 16)
+                    )
+                    base_leg_quality = min(
+                        float(getattr(base_picked[i], "visibility", 0.0))
+                        for i in (23, 24, 25, 26, 27, 28)
+                    )
+                    refine_needed = base_arm_quality < 0.60 or base_leg_quality < 0.50
+                crop_poses: list[list[Any]] = []
+                if refine_needed and person_boxes:
+                    crop_refinement_frames += 1
+                    crop_poses, crop_attempted = refine_pose_candidates_from_boxes(
+                        frame, person_boxes, crop_landmarker, preferred_center, max_crop_boxes
+                    )
+                    crop_refinement_attempts += crop_attempted
+                    crop_pose_candidates_total += len(crop_poses)
+                combined_poses = list(poses) + crop_poses
+                picked, score, center, pose_candidates = choose_candidate(
+                    frame, combined_poses, previous_center
+                )
+                if picked is not None and any(picked is candidate for candidate in crop_poses):
+                    crop_identity_selected_rows += 1
                 candidate_total += 1 if pose_candidates else 0
                 block_candidates += 1 if pose_candidates else 0
                 row = None
@@ -861,7 +992,7 @@ def process_video(
                         "right_knee": safe_angle(24, 26, 28),
                     }
                     nearest_pose = nearest_other_actor_observation(
-                        poses, picked, hip_pixels, torso_scale_pixels, width, height
+                        combined_poses, picked, hip_pixels, torso_scale_pixels, width, height
                     )
                     nearest_box = nearest_anonymous_box_observation(
                         person_boxes,
@@ -1016,6 +1147,18 @@ def process_video(
         "frames_with_multiple_poses": frames_with_multiple_poses,
         "multiple_pose_frame_rate": round(frames_with_multiple_poses / max(1, sampled_total), 4),
         "max_pose_instances_in_frame": max_pose_instances_in_frame,
+        "crop_pose_refinement": {
+            "enabled": True,
+            "mode": "image",
+            "max_person_boxes_per_frame": max_crop_boxes,
+            "upscale_target_long_edge_px": 512,
+            "refine_trigger": "no full-frame identity candidate or low arm/leg landmark visibility",
+            "frames_attempted": crop_refinement_frames,
+            "box_crops_attempted": crop_refinement_attempts,
+            "pose_candidates_returned": crop_pose_candidates_total,
+            "identity_gate_accepted_crop_rows": crop_identity_selected_rows,
+            "appearance_threshold_unchanged": IDENTITY_THRESHOLD,
+        },
         "object_detector": {
             "model": "efficientdet_lite0_int8",
             "score_threshold": 0.50,
