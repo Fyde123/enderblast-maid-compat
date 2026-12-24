@@ -1,0 +1,102 @@
+name: Wesker Video Source Pose Audit (Ephemeral / Numeric Only)
+
+on:
+  push:
+    branches:
+      - inspect-wesker-site-js-20261224
+    paths:
+      - "tools/wesker_source_pose_audit.py"
+      - ".github/workflows/wesker-source-pose-audit.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wesker-source-pose-audit
+  cancel-in-progress: false
+
+jobs:
+  pose-audit:
+    name: Download temporarily, inspect 15-second blocks, discard source MP4
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - name: Check out standalone public utility
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install FFmpeg and isolated pose dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          python -m pip install --upgrade pip
+          python -m pip install "numpy==1.26.4" "opencv-python-headless==4.10.0.84" "mediapipe==0.10.21"
+          ffprobe -version | head -n 1
+          python - <<'PY'
+          import cv2, mediapipe, numpy
+          print("OpenCV", cv2.__version__)
+          print("MediaPipe", mediapipe.__version__)
+          print("NumPy", numpy.__version__)
+          PY
+
+      - name: Verify independent utility syntax
+        run: |
+          python -m py_compile tools/wesker_source_pose_audit.py
+
+      - name: Download and verify Pose Landmarker Full model
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .training-model
+          curl --fail --location --retry 3 --retry-delay 2 \
+            "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task" \
+            -o .training-model/pose_landmarker_full.task
+          echo "5134a3aad27a58b93da0088d431f366da362b44e3ccfbe3462b3827a839011b1  .training-model/pose_landmarker_full.task" \
+            | sha256sum --check -
+
+      - name: Capture source pose evidence using strict identity gates
+        shell: bash
+        run: |
+          set -o pipefail
+          python tools/wesker_source_pose_audit.py \
+            --output-dir wesker-numeric-output \
+            --model .training-model/pose_landmarker_full.task \
+            2>&1 | tee wesker-source-pose-audit.log
+
+      - name: Publish gate summary (metadata and numeric counts only)
+        if: always()
+        shell: bash
+        run: |
+          if [ -f wesker-numeric-output/summary.json ]; then
+            echo "## Wesker source pose audit" >> "$GITHUB_STEP_SUMMARY"
+            cat wesker-numeric-output/summary.json >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No audit summary was produced. Inspect the job log." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Preserve numeric pose tracks and gate report only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wesker-numeric-pose-audit
+          path: |
+            wesker-numeric-output/summary.json
+            wesker-numeric-output/pose_tracks.jsonl
+            wesker-source-pose-audit.log
+          if-no-files-found: warn
+          retention-days: 3
+
+      - name: Ensure source media does not remain on the runner
+        if: always()
+        shell: bash
+        run: |
+          rm -f /tmp/wesker-source.mp4 /tmp/wesker-source.mp4.part
+          rm -rf .training-model
